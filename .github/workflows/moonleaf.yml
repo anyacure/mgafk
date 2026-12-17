@@ -13,8 +13,51 @@ jobs:
           set -eu
           app=Payload/Moonleaf.app
           mkdir -p "$app"
+          cat > Session.swift <<'SESSION'
+          import Foundation
+          import ActivityKit
+          @available(iOS 16.2, *)
+          struct MoonSession:ActivityAttributes {
+           struct ContentState:Codable,Hashable {
+            var checked:Date
+            var shop:String
+            var deadline:Date?
+            var marked:Int
+            var background:Bool
+           }
+          }
+          SESSION
+          cat > Live.swift <<'LIVE'
+          import WidgetKit
+          import SwiftUI
+          import ActivityKit
+          struct Countdown:View {
+           let state:MoonSession.ContentState
+           var body:some View {
+            if let d=state.deadline,d>state.checked {Text(timerInterval:state.checked...d,countsDown:true).monospacedDigit().frame(width:74)} else {Text("—")}
+           }
+          }
+          @main struct MoonWidget:Widget {
+           var body:some WidgetConfiguration {
+            ActivityConfiguration(for:MoonSession.self){ c in
+             VStack(alignment:.leading,spacing:10){
+              HStack{Label("Moonleaf AFK",systemImage:"leaf.fill").bold().foregroundStyle(.mint);Text("by huycute").font(.caption);Spacer();Text(c.isStale ? "Refresh needed" : c.state.background ? "Background" : "Connected").font(.caption.bold())}
+              HStack{Text(c.state.shop).font(.headline);Spacer();Countdown(state:c.state).foregroundStyle(.yellow).bold()}
+              HStack{Label("\(c.state.marked) starred in stock",systemImage:"star.fill");Spacer();Text("Checked");Text(c.state.checked,style:.time)}.font(.caption)
+             }.padding().foregroundStyle(.white).activityBackgroundTint(Color(red:0.13,green:0.09,blue:0.22)).activitySystemActionForegroundColor(.mint)
+            } dynamicIsland:{ c in
+             DynamicIsland {
+              DynamicIslandExpandedRegion(.leading){Label("Moonleaf",systemImage:"leaf.fill").foregroundStyle(.mint)}
+              DynamicIslandExpandedRegion(.trailing){Countdown(state:c.state)}
+              DynamicIslandExpandedRegion(.bottom){Text(c.isStale ? "Open Moonleaf to refresh" : c.state.shop)}
+             } compactLeading:{Image(systemName:"leaf.fill").foregroundStyle(.mint)} compactTrailing:{if c.isStale {Image(systemName:"arrow.clockwise")}else{Countdown(state:c.state)}} minimal:{Image(systemName:"leaf.fill")}
+            }
+           }
+          }
+          LIVE
           cat > Main.swift <<'SWIFT'
           import UIKit
+          import ActivityKit
           import Security
           import WebKit
           import UserNotifications
@@ -97,12 +140,13 @@ jobs:
             let c=WKWebViewConfiguration();c.userContentController.add(self,name:"garden")
             panel=WKWebView(frame:.zero,configuration:c);panel.isOpaque=false;panel.scrollView.bounces=false
             panel.frame=CGRect(x:0,y:0,width:1,height:1);panel.isHidden=true;root.view.addSubview(panel)
-            syncLogin(restore:true)
+            UserDefaults.standard.register(defaults:["moonLive":true]);endLive();syncLogin(restore:true)
             store.action={ [weak self] kind,value in
              guard let self=self else{return}
              guard self.store.login != "Signing out…" else{return}
              switch kind {
              case "logout": self.logout()
+             case "live": if value=="on" {self.publishLive(true)}else{self.endLive()}
              case "gameRoom": self.openGameSession(value)
              case "showGame": self.reveal()
              case "login","play": self.stop();DispatchQueue.main.asyncAfter(deadline:.now()+0.45){self.openSite(value)}
@@ -133,8 +177,8 @@ jobs:
            func userContentController(_ u:WKUserContentController,didReceive m:WKScriptMessage){
             if m.name=="roomEvents" {
            guard store.inGame,m.webView === browser,m.frameInfo.isMainFrame,m.frameInfo.securityOrigin.host=="magicgarden.gg",let raw=m.body as? String else{return}
-           if raw=="closed"{store.detail="Game socket closed · reopen the game to check";emit("status","Game disconnected");return}
-           last=Date();emit("frame",raw);return
+           if raw=="closed"{gameClosed=true;endLive();store.detail="Game socket closed · reopen the game to check";emit("status","Game disconnected");return}
+           gameClosed=false;last=Date();emit("frame",raw);return
           }
             guard m.webView === panel,m.frameInfo.isMainFrame,panel.url?.isFileURL == true,let a=m.body as? [String:Any],let op=a["op"] as? String else{return}
             let s=a["s"] as? String ?? ""
@@ -144,6 +188,7 @@ jobs:
               let data=try JSONDecoder().decode(Snapshot.self,from:Data(s.utf8))
               if data.connected && store.data?.connected != true {syncLogin()}
               store.data=data
+              if data.connected {publishLive()}
               if store.inGame {store.detail=data.connected ? "Game client · character confirmed":data.guest ? "Guest · open game and sign in":"Game client · waiting for character"}
               if data.connected && !store.inGame {store.detail="Direct AFK · character confirmed"}
               if socket != nil && welcomed {
@@ -157,6 +202,7 @@ jobs:
             case "init":
              emit("init",defaults.string(forKey:"moonleaf1") ?? "{}")
              fetch("https://mg-api.ariedam.fr/data/pets","catalog")
+             for cat in ["plants","eggs","items","decors"] {fetch("https://mg-api.ariedam.fr/data/"+cat,"icons_"+cat)}
              forecast()
              Timer.scheduledTimer(withTimeInterval:90,repeats:true){[weak self] _ in self?.forecast()}
             case "save": defaults.set(s,forKey:"moonleaf1")
@@ -224,8 +270,9 @@ jobs:
            }
            discardSite();store.notify("Choose a room to start AFK")
           }
-          func stop(){if sheet != nil {discardSite()};store.detail="";epoch+=1;room="";socket?.cancel(with:.goingAway,reason:nil);socket=nil;emit("status","Offline")}
+          func stop(){finishGrace();away=false;deferred=false;gameClosed=false;endLive();if sheet != nil {discardSite()};store.detail="";epoch+=1;room="";socket?.cancel(with:.goingAway,reason:nil);socket=nil;emit("status","Offline")}
            func watch(){
+            publishLive()
             guard socket != nil else{return}
             if Date().timeIntervalSince(last)>22 {retry(epoch,"Room stopped responding");return}
             if let since=readyAt {
@@ -234,7 +281,46 @@ jobs:
              fail(welcomed ? "No character slot after 35s. Check for a full room or another active session.":"Room did not send Welcome. Check the room code and sign in again.")
             }
            }
-           func applicationDidBecomeActive(_ application:UIApplication){watch()}
+           var grace:UIBackgroundTaskIdentifier = .invalid
+           var away=false, deferred=false, gameClosed=false
+           var lastPublished=Date.distantPast
+           func finishGrace(){if grace != .invalid {UIApplication.shared.endBackgroundTask(grace);grace = .invalid}}
+           func applicationDidEnterBackground(_ application:UIApplication){
+            guard !room.isEmpty,store.data?.connected==true else{return}
+            away=true
+            grace=application.beginBackgroundTask(withName:"Save AFK session"){[weak self] in self?.finishGrace()}
+            syncLogin();publishLive(true)
+            let token=grace
+            DispatchQueue.main.asyncAfter(deadline:.now()+23){if self.grace==token {self.finishGrace()}}
+           }
+           func applicationDidBecomeActive(_ application:UIApplication){
+            finishGrace();let returning=away;away=false
+            guard returning,!room.isEmpty else{watch();publishLive(true);return}
+            if store.inGame {
+             let token=epoch
+             DispatchQueue.main.asyncAfter(deadline:.now()+3){[weak self] in
+              guard let self=self,self.epoch==token,self.store.inGame,!self.away else{return}
+              if self.gameClosed || Date().timeIntervalSince(self.last)>22 {
+               self.gameClosed=false;self.emit("status","Restoring game…");self.browser?.reload()
+              } else {self.publishLive(true)}
+             }
+            } else if deferred {deferred=false;failures=0;connect()} else {watch();publishLive(true)}
+           }
+           func endLive(){
+            lastPublished = .distantPast
+            if #available(iOS 16.2,*) {for a in Activity<MoonSession>.activities {Task {await a.end(nil,dismissalPolicy:.immediate)}}}
+           }
+           func publishLive(_ force:Bool=false){
+            guard #available(iOS 16.2,*),!room.isEmpty,let d=store.data,d.connected,UserDefaults.standard.bool(forKey:"moonLive"),ActivityAuthorizationInfo().areActivitiesEnabled else{return}
+            let now=Date()
+            guard now.timeIntervalSince(last)<23,force || now.timeIntervalSince(lastPublished)>25 else{return}
+            lastPublished=now
+            let next=d.shops.filter{$0.end>now.timeIntervalSince1970*1000}.min{$0.end<$1.end}
+            let state=MoonSession.ContentState(checked:last,shop:next.map{$0.name.capitalized+" restock"} ?? "Waiting for restock",deadline:next.map{Date(timeIntervalSince1970:$0.end/1000)},marked:d.items.filter{$0.marked && $0.live}.count,background:away)
+            let content=ActivityContent(state:state,staleDate:min(last.addingTimeInterval(60),state.deadline ?? Date.distantFuture))
+            if let activity=Activity<MoonSession>.activities.first {Task{await activity.update(content)}}
+            else if UIApplication.shared.applicationState == .active {do{_ = try Activity.request(attributes:MoonSession(),content:content,pushType:nil)}catch{store.notify("Live Activity unavailable · check signing and settings")}}
+           }
            func fail(_ reason:String){stop();store.detail=reason;emit("status",reason)}
            func retry(_ id:Int,_ detail:String="Socket closed"){
             guard id==epoch,!room.isEmpty else{return}
@@ -244,6 +330,7 @@ jobs:
             if [4250,4300].contains(code){fail("Another session took over. Close the game on other devices, then reconnect.");return}
             let reason=http>=400 ? "Room HTTP \(http)":code==4400 ? "Heartbeat expired (4400)":code>0 ? "\(detail) · WS \(code)":detail
             store.detail=reason
+            if away && (code<4000 || code==4400) && code != 1008 {epoch+=1;socket?.cancel(with:.goingAway,reason:nil);socket=nil;deferred=true;readyAt=nil;emit("status","Reconnect on return");endLive();return}
             if (code>=4000 && code != 4400) || code==1008 || failures>=3 {fail(reason+". Stopped. Check the room and reconnect.");return}
             epoch+=1;socket?.cancel(with:.goingAway,reason:nil);socket=nil;failures+=1;readyAt=nil
             let token=epoch;emit("status","\(reason). Retrying \(failures)/3…")
@@ -295,7 +382,7 @@ jobs:
           struct Food:Decodable,Identifiable {let id,label:String}
           struct Pet:Decodable {let food:[Food];let hint:String;let name,species,xp,skills:String;let fed:Int}
           struct Review:Decodable,Identifiable {let id,title,details:String}
-          struct Stock:Decodable,Identifiable {let key,name,shop,price:String;let marked,canBuy:Bool;let end:Double;let n:Int;var id:String{key};var live:Bool{n>0 && (end==0 || end>Date().timeIntervalSince1970*1000)}}
+          struct Stock:Decodable,Identifiable {let icon:String;let key,name,shop,price:String;let marked,canBuy:Bool;let end:Double;let n:Int;var id:String{key};var live:Bool{n>0 && (end==0 || end>Date().timeIntervalSince1970*1000)}}
           struct Snapshot:Decodable {
            let connected,guest,awake,alerts,busy:Bool
            let status,room,coins,weather:String
@@ -326,6 +413,7 @@ jobs:
            }}
           }
           struct Dashboard:View {
+           @AppStorage("moonLive") var moonLive=true
            @ObservedObject var store:Store
            @State var page=0
            @State var code=""
@@ -357,7 +445,7 @@ jobs:
            func cta(_ title:String,_ symbol:String,_ action:@escaping ()->Void)->some View{Button(action:action){Label(title,systemImage:symbol).font(.headline).foregroundStyle(ink).frame(maxWidth:.infinity).padding(.vertical,15).background(lilac,in:Capsule())}}
            func toggle(_ title:String,_ key:String,_ on:Bool)->some View{Toggle(title,isOn:Binding(get:{on},set:{store.send(key,$0 ? "on":"off")})).tint(lilac).font(.subheadline.weight(.semibold))}
            @ViewBuilder func home(_ d:Snapshot)->some View{
-           Button{code=saved;setup=true}label:{HStack(spacing:12){Image(uiImage:UIImage(named:"sprout.png") ?? UIImage()).resizable().frame(width:49,height:49).clipShape(Circle());VStack(alignment:.leading,spacing:4){Text("Moonleaf 1.4 ⌄").font(.title3.bold());Text(d.connected ? "\(d.room.uppercased()) · \(d.players) online" : (saved.isEmpty ? "Choose a room":saved.uppercased())).font(.caption.bold()).foregroundStyle(.secondary).lineLimit(1)};Spacer();Text(d.guest ? "Guest":d.connected ? "● Online":"Offline").font(.caption.bold()).padding(10).foregroundStyle(d.connected ? leaf:lilac).background((d.connected ? leaf:lilac).opacity(0.13),in:Capsule())}}.buttonStyle(.plain)
+           Button{code=saved;setup=true}label:{HStack(spacing:12){Image(uiImage:UIImage(named:"sprout.png") ?? UIImage()).resizable().frame(width:49,height:49).clipShape(Circle());VStack(alignment:.leading,spacing:4){HStack(spacing:5){Text("Moonleaf").font(.title3.bold());Text("by huycute ⌄").font(.caption.bold()).foregroundStyle(lilac)}.lineLimit(1).minimumScaleFactor(0.7);Text(d.connected ? "\(d.room.uppercased()) · \(d.players) online" : (saved.isEmpty ? "Choose a room":saved.uppercased())).font(.caption.bold()).foregroundStyle(.secondary).lineLimit(1)};Spacer();Text(d.guest ? "Guest":d.connected ? "● Online":"Offline").font(.caption.bold()).padding(10).foregroundStyle(d.connected ? leaf:lilac).background((d.connected ? leaf:lilac).opacity(0.13),in:Capsule())}}.buttonStyle(.plain)
            ZStack(alignment:.bottomTrailing){
            RoundedRectangle(cornerRadius:29).fill(LinearGradient(colors:[Color(red:0.25,green:0.19,blue:0.42),Color(red:0.16,green:0.11,blue:0.32)],startPoint:.topLeading,endPoint:.bottomTrailing))
            Image(systemName:"mountain.2.fill").resizable().scaledToFit().frame(width:210).foregroundStyle(lilac.opacity(0.14)).offset(x:32,y:35)
@@ -385,14 +473,19 @@ jobs:
            func petCard(_ pet:Pet?)->some View{let n=pet?.fed ?? -1;let color=n<0 ? lilac:n<40 ? Color.orange:leaf
            return VStack(spacing:10){ZStack{Circle().stroke(lilac.opacity(0.15),lineWidth:5);Circle().trim(from:0,to:CGFloat(max(0,n))/100).stroke(color,style:StrokeStyle(lineWidth:5,lineCap:.round)).rotationEffect(.degrees(-90));if let p=pet{AsyncImage(url:URL(string:"https://mg-api.ariedam.fr/assets/sprites/pets/"+p.species+".png")){image in image.resizable().interpolation(.none).scaledToFit()}placeholder:{Image(systemName:"pawprint.fill")}.frame(width:38,height:38)}else{Image(systemName:"pawprint").foregroundStyle(.secondary)}}.frame(width:60,height:60);Text(pet?.name ?? "Empty").lineLimit(1).font(.subheadline.bold());Text(n<0 ? "—":"\(n)% fed").font(.caption.bold()).foregroundStyle(color);if let p=pet {Menu {if p.food.isEmpty{Text(p.hint)}else{ForEach(p.food){f in Button(f.label){store.send("food",f.id)}}}} label:{Label("Feed",systemImage:"leaf.fill").font(.caption.bold())}.buttonStyle(.bordered)}}.frame(maxWidth:.infinity).padding(.vertical,17).background(tile,in:RoundedRectangle(cornerRadius:22))}
            @ViewBuilder func petPage(_ d:Snapshot)->some View{Text("Active pets").font(.largeTitle.bold());if d.pets.isEmpty{Text("Connect to a room with equipped pets to see feeding levels and abilities.").plate()};ForEach(d.pets.indices,id:\.self){i in let p=d.pets[i];HStack{petCard(p).frame(width:110);VStack(alignment:.leading,spacing:8){Text(p.species).font(.headline);Text(p.xp+" XP").foregroundStyle(leaf);Text(p.skills).font(.footnote)};Spacer()}.plate()}}
-           func item(_ i:Stock)->some View{HStack{Button{store.send("mark",i.key)}label:{Image(systemName:i.marked ? "star.fill":"star").foregroundStyle(i.marked ? Color.yellow:lilac).frame(width:32,height:42)};VStack(alignment:.leading,spacing:5){Text(i.name).bold();Text(i.shop.capitalized+" · "+(i.live ? "\(i.n) left":"Unavailable")).font(.caption).foregroundStyle(i.live ? leaf:Color.secondary)};Spacer();if i.canBuy && i.live{VStack{Button("Buy 1"){store.send("review",i.key)}.buttonStyle(.bordered);if i.n>1 {Button("Buy All (\(i.n))"){store.send("stack",i.key)}.buttonStyle(.borderedProminent).foregroundStyle(ink)}}}}.plate()}
+           func sprite(_ i:Stock)->some View {
+            let kind=i.key.split(separator:"|").dropFirst().first.map(String.init) ?? ""
+            let symbol=["Seed":"leaf.fill","Tool":"hammer.fill","Egg":"oval.portrait.fill","Decor":"lamp.table.fill"][kind] ?? "bag.fill"
+            return AsyncImage(url:URL(string:i.icon)){image in image.resizable().interpolation(.none).scaledToFit()}placeholder:{Image(systemName:symbol).foregroundStyle(lilac)}.frame(width:34,height:34).accessibilityHidden(true)
+           }
+           func item(_ i:Stock)->some View{HStack{Button{store.send("mark",i.key)}label:{Image(systemName:i.marked ? "star.fill":"star").foregroundStyle(i.marked ? Color.yellow:lilac).frame(width:27,height:42)};sprite(i);VStack(alignment:.leading,spacing:5){Text(i.name).bold();Text(i.shop.capitalized+" · "+(i.live ? "\(i.n) left":"Unavailable")).font(.caption).foregroundStyle(i.live ? leaf:Color.secondary)};Spacer();if i.canBuy && i.live{VStack{Button("Buy 1"){store.send("review",i.key)}.buttonStyle(.bordered);if i.n>1 {Button("Buy All (\(i.n))"){store.send("stack",i.key)}.buttonStyle(.borderedProminent).foregroundStyle(ink)}}}}.plate()}
            @ViewBuilder func market(_ d:Snapshot)->some View{Text(page==3 ? "Watchlist":"Shop").font(.largeTitle.bold());if page==3{toggle("Notify on restock","alerts",d.alerts);Text("Keep Moonleaf open and unlocked for live alerts.").font(.footnote).foregroundStyle(.secondary)}else{TextField("Search items",text:$search).plate();ScrollView(.horizontal,showsIndicators:false){HStack{ForEach(["All"]+Array(Set(d.items.map(\.shop))).sorted(),id:\.self){c in Button(c.capitalized){category=c}.padding(10).foregroundStyle(category==c ? ink:lilac).background(category==c ? lilac:tile,in:Capsule())}}}}
            let list=d.items.filter{page==3 ? $0.marked:((category=="All" || $0.shop==category) && (search.isEmpty || $0.name.localizedCaseInsensitiveContains(search)))}
            Text("\(list.filter{$0.live}.count) in stock · \(d.connected ? (d.busy ? "Waiting for game" : "Character linked") : d.guest ? "Sign in to buy" : "Waiting for character")").font(.subheadline.bold()).foregroundStyle(lilac)
            if list.isEmpty{Text(page==3 ? "Tap a star in Shop to follow an item.":d.connected ? "No matching items":"Connect to a room to load stock.").plate()};LazyVStack(spacing:9){ForEach(list){i in item(i)}}}
            @State private var signingOut=false
            @ViewBuilder func roomForm(_ d:Snapshot)->some View{Text(store.login).font(.caption.bold());Button("Sign out",role:.destructive){signingOut=true}.confirmationDialog("Remove saved login and stop AFK?",isPresented:$signingOut,titleVisibility:.visible){Button("Sign out",role:.destructive){store.send("logout")}};Text("Sign in on Magic Garden, then tap Return to AFK. Enter a room code or generate one.").font(.subheadline).foregroundStyle(.secondary);Button("Sign in with Discord"){setup=false;store.send("login")}.buttonStyle(.bordered);HStack{TextField("Room code",text:$code).textInputAutocapitalization(.never).autocorrectionDisabled();Button("Generate"){code=String((0..<10).map{_ in "abcdefghijklmnopqrstuvwxyz".randomElement()!})}}.plate();cta("Start AFK","bolt.fill"){let value=code.trimmingCharacters(in:.whitespacesAndNewlines).lowercased();guard value.range(of:"^[a-z0-9_-]{1,64}$",options:.regularExpression) != nil else{return};saved=value;page=0;setup=false;store.send("join",value)}.disabled(code.range(of:"^[A-Za-z0-9_-]{1,64}$",options:.regularExpression)==nil)}
-           @ViewBuilder func settings(_ d:Snapshot)->some View{Text("Session").font(.largeTitle.bold());roomForm(d);toggle("Keep screen awake","awake",d.awake);toggle("Stock notifications","alerts",d.alerts);Button("Play in game"){store.send("play",saved)}.buttonStyle(.bordered);Text("Play pauses AFK. Room updates and alerts may stop when iOS suspends the app. Pet art and feeding data come from mg-api.ariedam.fr.").font(.footnote).foregroundStyle(.secondary);Text("Moonleaf AFK  •  1.4").bold().foregroundStyle(lilac)}
+           @ViewBuilder func settings(_ d:Snapshot)->some View{Text("Session").font(.largeTitle.bold());roomForm(d);if #available(iOS 16.2,*) {Toggle("Lock Screen Live Activity",isOn:$moonLive).onChange(of:moonLive){on in store.send("live",on ? "on":"off")}};Text("Moonleaf reconnects on return if iOS suspends your session. Keep it open for continuous AFK.").font(.footnote);toggle("Keep screen awake","awake",d.awake);toggle("Stock notifications","alerts",d.alerts);Button("Play in game"){store.send("play",saved)}.buttonStyle(.bordered);Text("Play pauses AFK. Room updates and alerts may stop when iOS suspends the app. Pet art and feeding data come from mg-api.ariedam.fr.").font(.footnote).foregroundStyle(.secondary);Text("Moonleaf AFK by huycute  •  1.5").bold().foregroundStyle(lilac)}
           }
           SWIFT
           cat > "$app/index.html" <<'HTML'
@@ -486,9 +579,19 @@ jobs:
            post('send',JSON.stringify({scopePath:['Room','Quinoa'],type:'QuinoaCommand',requestId:id,commandSequence:seq++,command:{type:'FeedPet',petItemId,cropItemId}}))
            toast('Feeding · waiting for game');render();setTimeout(()=>{if(pending?.id===id){pending=null;toast('Feed unconfirmed · check pet before retrying');render()}},8500)
           }
+          const art={}
+          function sprite(i){
+           const cat=({Seed:'plants',Tool:'items',Egg:'eggs',Decor:'decors'})[i.type]||'items'
+           const row=art[cat]?.[i.id]||art.items?.[i.id]
+           const url=(i.type==='Seed'?row?.seed?.sprite:null)||row?.sprite
+           const base='https://mg-api.ariedam.fr'
+           if(typeof url==='string'&&url.startsWith(base+'/'))return url
+           if(typeof url==='string'&&url.startsWith('/assets/'))return base+url
+           return base+'/assets/sprites/'+cat+'/'+encodeURIComponent(i.id)+'.png'
+          }
           function render(){
            let w=forecast.weather||{},future=(w.upcoming||[]).filter(x=>Date.parse(x.startsAt)>Date.now()).sort((a,b)=>Date.parse(a.startsAt)-Date.parse(b.startsAt)),now=w.current&&Date.parse(w.current.endsAt)>Date.now()?w.current:null
-           let data={connected,guest,status,room:prefs.room,alerts:prefs.alerts,awake:prefs.awake,players:players.length,coins:mine?String(Math.floor(mine.coinsCount||0)):'—',weather:clean(full?.child?.data?.weather||now?.name||now?.weatherId||(forecast.weather||full?.child?.data?'Clear Skies':'No forecast')).replace(/^Sunny$/,'Clear Skies'),end:Date.parse(now?.endsAt||future[0]?.startsAt)||0,events:future.slice(0,4).map(x=>({name:clean(x.name||x.weatherId),end:Date.parse(x.startsAt)})),shops:Object.entries(cycles).map(([name,c])=>({name,end:c.end||0})),pets:pets.map(p=>{let cap=catalog[p.petSpecies]?.coinsToFullyReplenishHunger||p.maxHunger;return {...foodFor(p),name:String(p.name||clean(p.petSpecies)),species:String(p.petSpecies||'Pet'),fed:cap&&p.hunger!=null?Math.min(100,Math.max(0,Math.round(p.hunger*100/cap))):-1,xp:String(Math.floor(p.xp||0)),skills:(Array.isArray(p.abilities)?p.abilities:[]).map(a=>clean(a?.abilityId||a?.id||a?.type||a)).join(' · ')}}),items:allItems().map(i=>({key:i.key,name:clean(i.id),shop:i.shop,n:inStock(i)?i.n:0,end:i.end||0,marked:prefs.marks.includes(i.key),price:Number.isFinite(i.price)?i.price+' coins':'Price set by game',canBuy:available(i)&&!guest&&!pending})),busy:!!pending}
+           let data={connected,guest,status,room:prefs.room,alerts:prefs.alerts,awake:prefs.awake,players:players.length,coins:mine?String(Math.floor(mine.coinsCount||0)):'—',weather:clean(full?.child?.data?.weather||now?.name||now?.weatherId||(forecast.weather||full?.child?.data?'Clear Skies':'No forecast')).replace(/^Sunny$/,'Clear Skies'),end:Date.parse(now?.endsAt||future[0]?.startsAt)||0,events:future.slice(0,4).map(x=>({name:clean(x.name||x.weatherId),end:Date.parse(x.startsAt)})),shops:Object.entries(cycles).map(([name,c])=>({name,end:c.end||0})),pets:pets.map(p=>{let cap=catalog[p.petSpecies]?.coinsToFullyReplenishHunger||p.maxHunger;return {...foodFor(p),name:String(p.name||clean(p.petSpecies)),species:String(p.petSpecies||'Pet'),fed:cap&&p.hunger!=null?Math.min(100,Math.max(0,Math.round(p.hunger*100/cap))):-1,xp:String(Math.floor(p.xp||0)),skills:(Array.isArray(p.abilities)?p.abilities:[]).map(a=>clean(a?.abilityId||a?.id||a?.type||a)).join(' · ')}}),items:allItems().map(i=>({icon:sprite(i),key:i.key,name:clean(i.id),shop:i.shop,n:inStock(i)?i.n:0,end:i.end||0,marked:prefs.marks.includes(i.key),price:Number.isFinite(i.price)?i.price+' coins':'Price set by game',canBuy:available(i)&&!guest&&!pending})),busy:!!pending}
            let json=JSON.stringify(data);if(json!==lastJSON){lastJSON=json;post('model',json)}
           }
           function receive(kind,value){
@@ -496,6 +599,7 @@ jobs:
            if(kind==='frame'){if(typeof value!=='string'||!value.trimStart().startsWith('{'))return;try{frame(JSON.parse(value))}catch(e){if(full){reset('Resyncing');post('reset')}}return}
            if(kind==='status'){reset(value);return}
            if(kind==='catalog')catalog=value
+           if(kind.startsWith('icons_'))art[kind.slice(6)]=value
            if(kind==='forecast')forecast=value
            if(kind==='notice')toast(value)
            if(kind==='gameRoom'){prefs.room=value;save();reset('Waiting for game');return}
@@ -648,6 +752,7 @@ jobs:
           assert.equal(model().connected,false)
           ctx.receive('frame',JSON.stringify({type:'Welcome',selfPlayerId:'p',fullState:{data:{players:[{id:'p',discordUserId:'abc'}]},child:{data:{weather:'Snow',userSlots:[{userId:'p',data:{petSlots:[{petSpecies:'Fox',hunger:60,maxHunger:100}]}}],shops:{seed:{inventory:[{itemType:'Seed',species:'Carrot',initialStock:2}]}}}}}}))
           assert.equal(model().pets[0].fed,60);assert.equal(model().weather,'Snow');assert.equal(model().items[0].canBuy,true)
+          ctx.receive('icons_plants',{Carrot:{seed:{sprite:'/assets/sprites/seeds/Carrot.png'}}});assert.equal(model().items[0].icon,'https://mg-api.ariedam.fr/assets/sprites/seeds/Carrot.png')
           ctx.receive('mark','seed|Seed|Carrot');assert.equal(model().items[0].marked,true)
           const review=()=>JSON.parse(events.filter(x=>x.op==='review').at(-1).s).id
           const sent=()=>events.filter(x=>x.op==='send').map(x=>JSON.parse(x.s))
@@ -697,9 +802,9 @@ jobs:
           python3 - <<'PY'
           import plistlib
           with open('Payload/Moonleaf.app/Info.plist','wb') as f:
-              plistlib.dump(dict(CFBundleIdentifier='com.anyacure.moonleafafk',CFBundleExecutable='Moonleaf',CFBundleName='Moonleaf',CFBundleDisplayName='Moonleaf AFK',CFBundlePackageType='APPL',CFBundleVersion='5',CFBundleShortVersionString='1.4',CFBundleInfoDictionaryVersion='6.0',MinimumOSVersion='16.0',LSRequiresIPhoneOS=True,UIDeviceFamily=[1,2],UILaunchScreen={},UISupportedInterfaceOrientations=['UIInterfaceOrientation'+x for x in ['Portrait','LandscapeLeft','LandscapeRight','PortraitUpsideDown']]),f)
+              plistlib.dump(dict(CFBundleIdentifier='com.anyacure.moonleafafk',CFBundleExecutable='Moonleaf',CFBundleName='Moonleaf',CFBundleDisplayName='Moonleaf AFK',CFBundlePackageType='APPL',CFBundleVersion='6',CFBundleShortVersionString='1.5',CFBundleInfoDictionaryVersion='6.0',MinimumOSVersion='16.0',LSRequiresIPhoneOS=True,UIDeviceFamily=[1,2],UILaunchScreen={},UISupportedInterfaceOrientations=['UIInterfaceOrientation'+x for x in ['Portrait','LandscapeLeft','LandscapeRight','PortraitUpsideDown']]),f)
           PY
-          xcrun --sdk iphoneos swiftc -parse-as-library -swift-version 5 -target arm64-apple-ios16.0 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" -O Main.swift -o "$app/Moonleaf"
+          xcrun --sdk iphoneos swiftc -parse-as-library -swift-version 5 -target arm64-apple-ios16.0 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" -O Main.swift Session.swift -o "$app/Moonleaf"
           python3 - <<'ICONS'
           import json, pathlib, subprocess
           assets=pathlib.Path('Garden.xcassets')
@@ -722,6 +827,12 @@ jobs:
           app=pathlib.Path('Payload/Moonleaf.app')
           p=app/'Info.plist'
           meta=plistlib.loads(p.read_bytes())
+          meta['NSSupportsLiveActivities']=True
+          ext=app/'PlugIns'/'MoonLive.appex'
+          ext.mkdir(parents=True,exist_ok=True)
+          info={key:meta[key] for key in ['CFBundleVersion','CFBundleShortVersionString','CFBundleInfoDictionaryVersion','UIDeviceFamily']}
+          info.update(CFBundleIdentifier=meta['CFBundleIdentifier']+'.live',CFBundleExecutable='MoonLive',CFBundleName='MoonLive',CFBundleDisplayName='Moonleaf Live',CFBundlePackageType='XPC!',MinimumOSVersion='16.2',NSExtension={'NSExtensionPointIdentifier':'com.apple.widgetkit-extension'})
+          (ext/'Info.plist').write_bytes(plistlib.dumps(info))
           meta.update(plistlib.loads(pathlib.Path('icon.plist').read_bytes()))
           for device in ['CFBundleIcons','CFBundleIcons~ipad']:
               assert meta[device]['CFBundlePrimaryIcon']['CFBundleIconName']=='AppIcon'
@@ -732,10 +843,15 @@ jobs:
           plutil -lint "$app/Info.plist"
           lipo "$app/Moonleaf" -verify_arch arm64
           if codesign -d "$app/Moonleaf" 2>/dev/null; then codesign --remove-signature "$app/Moonleaf"; fi
-          zip -qr Moonleaf-1.4-unsigned.ipa Payload
-          unzip -t Moonleaf-1.4-unsigned.ipa
+          ext="$app/PlugIns/MoonLive.appex"
+          xcrun --sdk iphoneos swiftc -parse-as-library -swift-version 5 -application-extension -target arm64-apple-ios16.2 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" -O Session.swift Live.swift -o "$ext/MoonLive"
+          plutil -lint "$ext/Info.plist"
+          lipo "$ext/MoonLive" -verify_arch arm64
+          if codesign -d "$ext/MoonLive" 2>/dev/null; then codesign --remove-signature "$ext/MoonLive"; fi
+          zip -qr Moonleaf-1.5-unsigned.ipa Payload
+          unzip -t Moonleaf-1.5-unsigned.ipa
       - uses: actions/upload-artifact@v4
         with:
-          name: Moonleaf-1.4-iOS
-          path: Moonleaf-1.4-unsigned.ipa
+          name: Moonleaf-1.5-iOS
+          path: Moonleaf-1.5-unsigned.ipa
           if-no-files-found: error
