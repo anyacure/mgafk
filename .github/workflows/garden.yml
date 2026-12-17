@@ -13,187 +13,333 @@ jobs:
           cat > Main.swift <<'SWIFT'
           import UIKit
           import WebKit
+          import UserNotifications
           
           @main
-          class App: UIResponder, UIApplicationDelegate, WKUIDelegate, WKScriptMessageHandler, WKNavigationDelegate {
-           var window: UIWindow?
-           let root = UIViewController()
-           let log = UITextView()
-           let tabs = UISegmentedControl(items:["Play","Pets","Shops","Weather"])
-           let bar = UIStackView()
-           var web: WKWebView!
-           var popups = [WKWebView]()
-           var history = [String]()
-           var awake = false
-           var lastMonitor = 1
-           var signingIn = false
-           weak var discordView: WKWebView?
-           let login = UIButton(type:.system)
-           @objc func signIn(){
-            if signingIn {finishLogin();return}
-            signingIn = true
-            login.setTitle("Done",for:.normal)
-            log.isHidden = true
-           }
-           func finishLogin(){
-            discordView = nil
-            tabs.selectedSegmentIndex = lastMonitor
-            selectTab()
-           }
-           func webView(_ view: WKWebView, didCommit navigation: WKNavigation!){
-            guard let host = view.url?.host?.lowercased() else{return}
-            if host == "discord.com" || host.hasSuffix(".discord.com") || host == "discordapp.com" {
-             discordView = view
-            } else if discordView === view && (host == "magicgarden.gg" || host.hasSuffix(".magicgarden.gg")) {
-             finishLogin()
-            }
-           }
-           let home = URL(string:"https://magicgarden.gg/")!
-           func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
-            let w = UIWindow(frame: UIScreen.main.bounds)
-            window = w
-            w.rootViewController = root
+          class App: UIResponder, UIApplicationDelegate, WKScriptMessageHandler, WKUIDelegate, UNUserNotificationCenterDelegate {
+           var window:UIWindow?
+           let root=UIViewController()
+           var panel:WKWebView!
+           var browser:WKWebView?
+           var overlays=[WKWebView]()
+           var sheet:UIView?
+           var socket:URLSessionWebSocketTask?
+           var epoch=0, failures=0
+           var last=Date()
+           var room=""
+           let origin="https://magicgarden.gg"
+           let defaults=UserDefaults.standard
+           let notifications=UNUserNotificationCenter.current()
+           let session=URLSession(configuration:.ephemeral)
+           func application(_ application:UIApplication,didFinishLaunchingWithOptions options:[UIApplication.LaunchOptionsKey:Any]?) -> Bool {
+            let w=UIWindow(frame:UIScreen.main.bounds);window=w;w.rootViewController=root
             root.overrideUserInterfaceStyle = .dark
-            let view = root.view!
-            view.backgroundColor = UIColor(red:0.045,green:0.11,blue:0.10,alpha:1)
-            view.tintColor = .systemMint
-            let config = WKWebViewConfiguration()
-            config.userContentController.add(self,name:"activity")
-            let script = try? String(contentsOf:Bundle.main.url(forResource:"Monitor",withExtension:"js")!,encoding:.utf8)
-            config.userContentController.addUserScript(WKUserScript(source:script ?? "",injectionTime:.atDocumentStart,forMainFrameOnly:true))
-            web = WKWebView(frame:.zero,configuration:config)
-            web.uiDelegate = self
-            web.navigationDelegate = self
-            log.isEditable = false
-            log.font = .monospacedSystemFont(ofSize:14,weight:.regular)
-            log.backgroundColor = view.backgroundColor
-            log.textContainerInset = UIEdgeInsets(top:18,left:12,bottom:18,right:12)
-            tabs.selectedSegmentIndex = lastMonitor
-            login.setTitle("Sign in",for:.normal)
-            login.addTarget(self,action:#selector(signIn),for:.touchUpInside)
-            bar.addArrangedSubview(login)
-            tabs.addTarget(self,action:#selector(selectTab),for:.valueChanged)
-            bar.distribution = .fillEqually
-            for (title,action) in [("Back",#selector(back)),("Reload",#selector(refresh)),("Awake",#selector(toggle(_:)))] {
-             let b = UIButton(type:.system)
-             b.setTitle(title,for:.normal)
-             b.addTarget(self,action:action,for:.touchUpInside)
-             bar.addArrangedSubview(b)
-            }
-            let guide = view.safeAreaLayoutGuide
-            for item in [tabs,bar] as [UIView] {
-             view.addSubview(item)
-             item.translatesAutoresizingMaskIntoConstraints = false
-             item.leadingAnchor.constraint(equalTo:guide.leadingAnchor,constant:8).isActive = true
-             item.trailingAnchor.constraint(equalTo:guide.trailingAnchor,constant:-8).isActive = true
-            }
-            tabs.topAnchor.constraint(equalTo:guide.topAnchor,constant:4).isActive = true
-            bar.bottomAnchor.constraint(equalTo:guide.bottomAnchor).isActive = true
-            bar.heightAnchor.constraint(equalToConstant:44).isActive = true
-            mount(web)
-            mount(log)
-            selectTab()
+            root.view.backgroundColor=UIColor(red:0.09,green:0.07,blue:0.11,alpha:1)
+            let c=WKWebViewConfiguration();c.userContentController.add(self,name:"garden")
+            panel=WKWebView(frame:.zero,configuration:c);panel.isOpaque=false;panel.scrollView.bounces=false
+            mount(panel,root.view)
+            let file=Bundle.main.url(forResource:"index",withExtension:"html")!
+            panel.loadFileURL(file,allowingReadAccessTo:file.deletingLastPathComponent())
+            notifications.delegate=self
             w.makeKeyAndVisible()
-            web.load(URLRequest(url:home))
+            Timer.scheduledTimer(withTimeInterval:5,repeats:true){[weak self] _ in self?.watch()}
             return true
            }
-           func mount(_ v:UIView){
-            root.view.addSubview(v)
-            v.translatesAutoresizingMaskIntoConstraints = false
-            NSLayoutConstraint.activate([v.topAnchor.constraint(equalTo:tabs.bottomAnchor,constant:5),v.bottomAnchor.constraint(equalTo:bar.topAnchor),v.leadingAnchor.constraint(equalTo:root.view.safeAreaLayoutGuide.leadingAnchor),v.trailingAnchor.constraint(equalTo:root.view.safeAreaLayoutGuide.trailingAnchor)])
+           func mount(_ v:UIView,_ parent:UIView,_ top:CGFloat=0){
+            parent.addSubview(v);v.translatesAutoresizingMaskIntoConstraints=false
+            let g=parent.safeAreaLayoutGuide
+            NSLayoutConstraint.activate([v.topAnchor.constraint(equalTo:g.topAnchor,constant:top),v.bottomAnchor.constraint(equalTo:g.bottomAnchor),v.leadingAnchor.constraint(equalTo:g.leadingAnchor),v.trailingAnchor.constraint(equalTo:g.trailingAnchor)])
            }
-           @objc func selectTab(){
-            let i = tabs.selectedSegmentIndex
-            signingIn = false
-            login.setTitle("Sign in",for:.normal)
-            log.isHidden = i == 0
-            if i > 0 {
-             lastMonitor = i
-             if web.isFirstResponder || !popups.isEmpty { root.view.endEditing(true) }
-             root.view.bringSubviewToFront(log)
+           func emit(_ type:String,_ data:Any=""){
+            panel.callAsyncJavaScript("window.receive(kind,value)",arguments:["kind":type,"value":data],in:nil,in:.page,completionHandler:nil)
+           }
+           func fetch(_ url:String,_ key:String){
+            Task { @MainActor in
+             if let (d,r)=try? await session.data(from:URL(string:url)!), (r as? HTTPURLResponse)?.statusCode==200, let obj=try? JSONSerialization.jsonObject(with:d) as? [String:Any] {emit(key,obj)}
             }
-            guard i>0,let name = tabs.titleForSegment(at:i) else{return}
-            let lines = history.filter{$0.hasPrefix(name+" · ")}
-            log.text = lines.isEmpty ? "Waiting for \(name.lowercased()) activity. Tap Sign in to connect. Tap Done after joining a room if the login screen stays open. Only supported live updates appear here." : lines.joined(separator:"\n\n")
            }
-           func userContentController(_ controller:WKUserContentController,didReceive message:WKScriptMessage){
-            let host = message.frameInfo.securityOrigin.host
-            guard host == "magicgarden.gg" || host.hasSuffix(".magicgarden.gg"), let s = message.body as? String else{return}
-            history = Array((s.prefix(40000).components(separatedBy:"\n").reversed().map{String($0)} + history).prefix(600))
-            if !signingIn && log.contentOffset.y <= 1 { selectTab() }
+           func userContentController(_ u:WKUserContentController,didReceive m:WKScriptMessage){
+            guard m.webView === panel,m.frameInfo.isMainFrame,panel.url?.isFileURL == true,let a=m.body as? [String:Any],let op=a["op"] as? String else{return}
+            let s=a["s"] as? String ?? ""
+            switch op {
+            case "init":
+             emit("init",defaults.string(forKey:"garden3") ?? "{}")
+             fetch("https://mg-api.ariedam.fr/data/pets","catalog")
+             forecast()
+             Timer.scheduledTimer(withTimeInterval:90,repeats:true){[weak self] _ in self?.forecast()}
+            case "save": defaults.set(s,forKey:"garden3")
+            case "connect":
+             guard s.range(of:"^[a-zA-Z0-9_-]{1,64}$",options:.regularExpression) != nil else{emit("status","Check room code");return}
+             stop();room=s;failures=0;connect()
+            case "stop":stop()
+            case "reset": if !room.isEmpty {retry(epoch)}
+            case "awake": UIApplication.shared.isIdleTimerDisabled=(s=="on")
+            case "login","play":stop();openSite(s)
+            case "allow":notifications.requestAuthorization(options:[.alert,.sound]){ok,_ in DispatchQueue.main.async{self.emit("notice",ok ? "Notifications enabled" : "Use Settings to enable notifications")}}
+            case "notify":
+             let n=UNMutableNotificationContent();n.title="Back in stock";n.body=String(s.prefix(160));n.sound = .default
+             notifications.add(UNNotificationRequest(identifier:UUID().uuidString,content:n,trigger:nil))
+            case "send":
+             guard let task=socket,let data=s.data(using:.utf8),let o=try? JSONSerialization.jsonObject(with:data) as? [String:Any],o["type"] as? String == "QuinoaCommand",let cmd=o["command"] as? [String:Any],cmd["type"] as? String == "PurchaseShopItem" else{return}
+             send(task,s,epoch)
+            default:break
+            }
            }
-           @objc func toggle(_ button:UIButton){
-            awake.toggle()
-            UIApplication.shared.isIdleTimerDisabled = awake
-            button.setTitle(awake ? "Awake ✓" : "Awake",for:.normal)
-           }
-           @objc func refresh(){
-            history.removeAll()
-            selectTab()
-            if let p = popups.last {p.reload()} else {web.load(URLRequest(url:home))}
-           }
-           @objc func back(){
-            if let p = popups.popLast(){p.removeFromSuperview();finishLogin()}
-            else if signingIn || tabs.selectedSegmentIndex == 0 {finishLogin()}
-            else if tabs.selectedSegmentIndex != 1 {tabs.selectedSegmentIndex = 1;selectTab()}
+           func forecast(){fetch(origin+"/platform/v1/shops","forecast")}
+           func userNotificationCenter(_ center:UNUserNotificationCenter,willPresent notification:UNNotification,withCompletionHandler done:@escaping (UNNotificationPresentationOptions)->Void){done([.banner,.sound])}
+           func openSite(_ code:String){
+            guard sheet==nil else{return}
+            let box=UIView();sheet=box;box.backgroundColor=root.view.backgroundColor;mount(box,root.view)
+            let done=UIButton(type:.system);done.frame=CGRect(x:8,y:0,width:160,height:44);done.setTitle("‹  Return to AFK",for:.normal);done.tintColor = .systemMint;done.addTarget(self,action:#selector(closeSite),for:.touchUpInside);box.addSubview(done)
+            let b=WKWebView();browser=b;b.uiDelegate=self;mount(b,box,44)
+            let path=code.range(of:"^[a-zA-Z0-9_-]{1,64}$",options:.regularExpression) != nil ? "/r/"+code : "/"
+            b.load(URLRequest(url:URL(string:origin+path)!))
            }
            func webView(_ webView:WKWebView,createWebViewWith configuration:WKWebViewConfiguration,for navigationAction:WKNavigationAction,windowFeatures:WKWindowFeatures)->WKWebView?{
-            let p = WKWebView(frame:.zero,configuration:configuration)
-            p.uiDelegate = self
-            p.navigationDelegate = self
-            popups.append(p)
-            mount(p)
-            if !log.isHidden {root.view.bringSubviewToFront(log)}
-            return p
+            guard let box=sheet else{return nil};let p=WKWebView(frame:.zero,configuration:configuration);p.uiDelegate=self;overlays.append(p);mount(p,box,44);return p
            }
-           func webViewDidClose(_ webView:WKWebView){
-            popups.removeAll{$0 === webView}
-            webView.removeFromSuperview()
-            if signingIn || discordView === webView {finishLogin()}
+           func webViewDidClose(_ webView:WKWebView){overlays.removeAll{$0 === webView};webView.removeFromSuperview()}
+           @objc func closeSite(){
+            for b in overlays+[browser].compactMap({$0}){b.stopLoading();b.loadHTMLString("",baseURL:nil);b.removeFromSuperview()}
+            overlays=[];browser=nil;sheet?.removeFromSuperview();sheet=nil;emit("returned")
            }
-           func webViewWebContentProcessDidTerminate(_ webView:WKWebView){webView.reload()}
+           func stop(){epoch+=1;room="";socket?.cancel(with:.goingAway,reason:nil);socket=nil;emit("status","Offline")}
+           func watch(){if socket != nil && Date().timeIntervalSince(last)>22 {retry(epoch)}}
+           func applicationDidBecomeActive(_ application:UIApplication){watch()}
+           func retry(_ id:Int){
+            guard id==epoch,!room.isEmpty else{return}
+            let code=socket?.closeCode.rawValue ?? 0
+            if code>=4000 || code==1008 || failures>=6 {stop();emit("status","Disconnected ("+String(code)+"). Check login and room.");return}
+            epoch+=1;socket?.cancel(with:.goingAway,reason:nil);socket=nil;failures+=1
+            let token=epoch;emit("status","Reconnecting…")
+            DispatchQueue.main.asyncAfter(deadline:.now()+Double(1<<min(failures,5))){if self.epoch==token {self.connect()}}
+           }
+           func send(_ task:URLSessionWebSocketTask,_ s:String,_ id:Int){task.send(.string(s)){err in if err != nil {DispatchQueue.main.async{self.retry(id)}}}}
+           func connect(){
+            epoch+=1;let id=epoch;emit("status","Connecting…")
+            Task { @MainActor in
+             let all:[HTTPCookie] = await withCheckedContinuation { continuation in WKWebsiteDataStore.default().httpCookieStore.getAllCookies { continuation.resume(returning:$0) } }
+             guard id==epoch else{return}
+             guard let cookie=all.first(where:{$0.name=="mc_jwt" && ["magicgarden.gg",".magicgarden.gg"].contains($0.domain)}) else{stop();emit("status","Sign in with Discord first");return}
+             do {
+              var version=""
+              if let (page,_)=try? await session.data(from:URL(string:origin+"/r/"+room)!),let html=String(data:page,encoding:.utf8),let match=html.range(of:"(?<=/version/)[a-zA-Z0-9._-]+(?=/assets/)",options:.regularExpression){version=String(html[match])}
+              if version.isEmpty {
+               let (d,_)=try await session.data(from:URL(string:origin+"/platform/v1/version")!)
+               let obj=try JSONSerialization.jsonObject(with:d) as? [String:Any]
+               if let v=obj?["version"] {version=String(describing:v)}
+              }
+              guard id==epoch else{return}
+              guard version.range(of:"^[a-zA-Z0-9._-]+$",options:.regularExpression) != nil else{throw URLError(.badServerResponse)}
+              var url=URLComponents(string:"wss://magicgarden.gg/version/"+version+"/api/rooms/"+room+"/connect")!
+              let fields=["surface":"web","platform":"desktop","version":version,"capabilities":"fbo_mipmap_unsupported","locale":"en","clientDocumentId":UUID().uuidString.lowercased(),"clientNavigationType":"navigate","clientVisibilityState":"visible"]
+              url.queryItems=fields.map{URLQueryItem(name:$0.key,value:"\""+$0.value+"\"")}+[URLQueryItem(name:"clientConnectionAttempt",value:"1")]
+              var req=URLRequest(url:url.url!);req.httpShouldHandleCookies=false;req.setValue(origin,forHTTPHeaderField:"Origin");req.setValue("mc_jwt="+cookie.value,forHTTPHeaderField:"Cookie")
+              let task=session.webSocketTask(with:req);task.maximumMessageSize=16000000;socket=task;last=Date();task.resume()
+              try await task.send(.string(#"{"type":"SocketOpened"}"#))
+              while id==epoch {
+               let message=try await task.receive();guard id==epoch else{return};last=Date()
+               var raw=""
+               switch message {case .string(let s):raw=s;case .data(let d):raw=String(decoding:d,as:UTF8.self);@unknown default:continue}
+               if raw=="ping" || raw=="\"ping\"" {try await task.send(.string("pong"));continue}
+               if raw.contains("\"Welcome\""),let obj=try? JSONSerialization.jsonObject(with:Data(raw.utf8)) as? [String:Any],obj["type"] as? String == "Welcome" {
+                failures=0
+                for action in ["VoteForGame","SetSelectedGame"] {send(task,"{\"scopePath\":[\"Room\"],\"type\":\""+action+"\",\"gameName\":\"Quinoa\"}",id)}
+               }
+               emit("frame",raw)
+              }
+             }catch{retry(id)}
+            }
+           }
           }
           SWIFT
-          cat > "$app/Monitor.js" <<'JS'
-          (()=>{
-          if(location.hostname!=="magicgarden.gg"&&!location.hostname.endsWith(".magicgarden.gg"))return;
-          const send=s=>window.webkit.messageHandlers.activity.postMessage(s);
-          let chain=Promise.resolve();
-          function inspect(obj,path="",depth=0){
-           if(!obj||typeof obj!=="object"||depth>16)return;
-           if(typeof obj.path==="string"&&"value" in obj){
-             inspect({[obj.path]:obj.value},"",depth+1);return
-           }
-           for(const [key,v] of Object.entries(obj)){
-            const p=path+"/"+key;
-            if(/token|auth|cookie|password|email|chat|messageText|secret/i.test(p))continue;
-            if(v&&typeof v==="object"){inspect(v,p,depth+1);continue}
-            const group=/weather/i.test(p)?"Weather":/shop|restock/i.test(p)?"Shops":/pet|hunger|ability/i.test(p)?"Pets":null;
-            if(group&&/weather|hunger|ability|species|stock|quantity|amount|itemId|seedId|eggId|strength|\/name$|\/type$|\/count$/i.test(p)&&
-            (typeof v==="number"||typeof v==="string"&&/^[\w .-]{1,48}$/.test(v)))
-              rows.set(p,group+" · "+p.split("/").slice(-4).join(" › ")+" = "+v)
-           }
+          cat > "$app/index.html" <<'HTML'
+          <!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,maximum-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; img-src https://mg-api.ariedam.fr"><style>
+          *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}body{background:#17131e;color:#f6f2ff;font:16px -apple-system;margin:0;--violet:#a38aff;--mint:#87ebba;--muted:#b9b1c9}main{margin:auto;max-width:760px;padding:20px 18px 112px}header,.row,.head,nav,.flex{display:flex;align-items:center;gap:10px}.head,header,.row{justify-content:space-between}.grow{flex:1;min-width:0}h1,h2,h3,b,strong,button{font-family:ui-rounded,-apple-system;font-weight:750}h1,h2,h3,p{margin:0}h1{font-size:32px;letter-spacing:-.8px}h2{font-size:21px}h3{font-size:17px}small,p{color:var(--muted);line-height:1.45}p{font-size:14px}button,input,select{border:none;color:inherit;background:#302643;border-radius:18px;padding:13px;font-size:15px;touch-action:manipulation}button:active{opacity:.7}button:disabled{opacity:.42}.round{border-radius:50%;height:48px;width:48px;font-size:22px}.primary,.on{background:#9878ff;color:#140e22}.live{color:var(--mint);background:#20332e}.pill{padding:9px 12px;border-radius:40px;font-size:13px;font-weight:700}.card,.pet,.row{background:#241c32;border-radius:22px;padding:16px}.card{margin-top:14px}.sky{background:linear-gradient(125deg,#392d5d,#45356e);padding:20px;border-radius:28px;margin-top:18px}.sky h1{margin:9px 0}.cloud{color:#ab8aff;font-size:56px;line-height:1}.chips{display:flex;gap:7px;overflow:auto;padding-top:14px}.chips>*{white-space:nowrap;background:#1b1528;font-size:13px;padding:10px 13px;border-radius:25px}.chips .on{background:var(--violet)}.head{margin:22px 0 12px}.link{color:var(--violet);padding:6px;background:none}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}.pets{grid-template-columns:repeat(3,minmax(0,1fr))}.pet{text-align:center;padding:16px 6px}.pet b,.truncate{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ring{width:67px;height:67px;margin:0 auto 10px;border-radius:50%;padding:6px;background:conic-gradient(var(--color) var(--fed),#352a49 0)}.ring div{background:#241c32;border-radius:50%;height:100%;display:grid;place-items:center}.ring img{width:40px;image-rendering:pixelated}.pet small{display:block;margin-top:6px;font-weight:700}.row{margin:7px 0;padding:12px}.watch{color:#ffcf75;font-size:23px;padding:4px 8px;background:transparent}.wide{display:block;width:100%;margin-top:12px}.muted{color:var(--muted)}.mint{color:var(--mint)}.toggle{accent-color:var(--violet);width:23px;height:23px}nav{position:fixed;bottom:10px;left:50%;transform:translateX(-50%);width:min(94%,520px);padding:6px;border-radius:40px;background:#302541;box-shadow:0 5px 25px #100b1b88;gap:1px}nav button{flex:1;font-size:12px;padding:9px 2px;border-radius:32px}nav svg{width:22px;height:22px;display:block;margin:0 auto 3px}dialog{max-width:90%;width:370px;border:none;border-radius:25px;background:#2b2140;color:white;padding:20px}dialog::backdrop{background:#08050dbb}dialog p{margin:12px 0}#toast{position:fixed;bottom:96px;left:6%;width:88%;text-align:center;background:#a9f0cd;color:#12281e;padding:14px;border-radius:18px;font-weight:700;z-index:5;pointer-events:none}input{width:100%;font-size:16px}label.row{font-weight:600}.price{color:#ffd584}#search{margin-top:14px}#body{overflow-wrap:anywhere}
+          </style><main><header><button class="round primary" data-go="Settings">G</button><div class=grow><h2 id=title>Garden Watch</h2><small id=room></small></div><button data-go=Settings class=pill id=status>Offline</button></header><div id=body></div></main><nav id=nav></nav><div id=toast hidden></div><dialog id=dialog></dialog><script src="app.js"></script>
+          HTML
+          cat > "$app/app.js" <<'APPJS'
+          const fields={Seed:'species',Tool:'toolId',Egg:'eggId',Decor:'decorId'}
+          let full,me,seq=1,status='Offline',prefs={room:'',marks:[],seen:{},alerts:false,awake:false},forecast={},catalog={},stock=[],pets=[],players=[],mine,cycles={},pending=null,previous={},connected=false,guest=false
+          const clean=s=>String(s??'').replace(/([a-z])([A-Z])/g,'$1 $2').replace(/_/g,' '),valid=s=>typeof s==='string'&&/^[\w .'-]{1,90}$/.test(s)
+          function patch(p){
+           if(p.path===''){full=p.value;return}
+           let path=p.path.split('/').slice(1).map(x=>x.replace(/~1/g,'/').replace(/~0/g,'~'))
+           if(path.some(k=>['__proto__','constructor','prototype'].includes(k)))throw Error()
+           let k=path.pop(),a=path.reduce((v,key)=>v[key],full)
+           if(Array.isArray(a)&&p.op==='add')a.splice(k==='-'?a.length:Number(k),0,p.value)
+           else if(p.op==='remove'){if(Array.isArray(a))a.splice(Number(k),1);else delete a[k]}
+           else if(p.op==='replace'||p.op==='add')a[k]=p.value
+           else throw Error()
           }
-          const rows=new Map();
-          setInterval(()=>{if(rows.size){send([...rows.values()].slice(-150).join("\n"));rows.clear()}},1000);
-          window.WebSocket=new Proxy(window.WebSocket,{construct(C,args){
-           const ws=new C(...args);
-           ws.addEventListener("message",e=>{
-           chain=chain.then(async()=>{
-           let v=e.data;
-           if(v instanceof Blob)v=await v.text();
-           if(v instanceof ArrayBuffer)v=new TextDecoder().decode(v);
-           inspect(JSON.parse(v))
-           }).catch(()=>{})
-           });
-           return ws
-          }})
-          })();
-          JS
+          function reset(reason){full=null;connected=false;guest=false;status=reason;stock=[];mine=null;pets=[];players=[];pending=null;cycles={};render()}
+          function frame(m){
+           if(m.type==='QuinoaCommandResult'){
+            if(pending&&m.requestId===pending.id){if(m.ok===false){pending=null;toast('Purchase rejected · '+String(m.code||'Check balance or inventory'))}else toast('Request received · checking stock');render()}return
+           }
+           if(m.type==='Welcome'){full=m.fullState;me=m.selfPlayerId;seq=Number(m.executedCommandSequence||0)+1;connected=true;status='Online';cycles={}}
+           else {if(!full)return;const list=m.state?.patches||m.patches;if(!Array.isArray(list)||!list.length)return;for(let p of list)patch(p)}
+           const game=full?.child?.data||{};players=Object.values(full?.data?.players||{}).filter(Boolean)
+           const player=players.find(x=>x.id===me),db=player?.discordUserId||player?.databaseUserId
+           guest=!!player&&!db&&!player?.discordId
+           mine=Object.values(game.userSlots||{}).find(x=>x&&((me&&[x.userId,x.playerId,x.data?.playerId].includes(me))||(db&&[x.databaseUserId,x.discordUserId,x.data?.databaseUserId,x.data?.userId].includes(db))))?.data
+           pets=(mine?.petSlots||[]).filter(Boolean);stock=[];let notices=[],dirty=false
+           for(let [shop,store] of Object.entries(game.shops||{})){
+            if(!valid(shop)||!Array.isArray(store?.inventory))continue
+            let old=cycles[shop],secs=store.secondsUntilRestock
+            const end=Number(store.deadlineMs)||(secs!=null?(old?.secs===secs?old.end:Date.now()+secs*1000):0)
+            cycles[shop]={end,secs};const cycle=String(store.restockId??store.startedAtMs??store.deadlineMs??'')
+            const entry=mine?.shopPurchases?.[shop],counts=entry&&(!store.restockId||entry.restockId===store.restockId)?entry.purchases:{}
+            for(let row of store.inventory){
+             const type=row?.itemType,field=fields[type],id=row?.[field];if(!valid(id)||!field)continue
+             const key=[shop,type,id].join('|'),n=Math.max(0,Number(row.initialStock||0)-Number(counts?.[id]||0)),price=Number(row.coinPrice??row.priceCoins??row.price)
+             const item={shop,type,id,key,n,cycle,end,price};stock.push(item)
+             if(!prefs.seen[key]){prefs.seen[key]=true;dirty=true}
+             if(pending?.key===key&&pending.cycle===cycle&&n<pending.n){toast(clean(id)+' · stock updated to '+n);pending=null}
+             if(prefs.alerts&&prefs.marks.includes(key)&&available(item)&&(!previous[key]||previous[key]!==('live'+cycle))) notices.push(clean(id)+' × '+n)
+            }
+           }
+           if(mine){previous=Object.fromEntries(stock.map(i=>[i.key,available(i)?'live'+i.cycle:'']));if(notices.length){let s=notices.join(', ');toast('In stock · '+s);post('notify',s)}}
+           if(dirty)save();schedule()
+          }
+          function available(i){return !!(connected&&mine&&i&&i.n>0&&(!i.end||i.end>Date.now()))}
+          function purchase(snapshot){
+           const i=stock.find(x=>x.key===snapshot.key)
+           if(pending||guest||!available(i)||snapshot.cycle!==i.cycle||snapshot.me!==me||snapshot.session!==full||!Object.is(i.price,snapshot.price)){toast('Stock or session changed. Review the shop.');return}
+           const id=globalThis.crypto?.randomUUID?.()||'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g,k=>{const v=crypto.getRandomValues(new Uint8Array(1))[0]%16;return(k==='x'?v:(v&3)|8).toString(16)});pending={...i,id};const command={type:'PurchaseShopItem',shop:i.shop,viewMode:'list',item:{itemType:i.type,[fields[i.type]]:i.id}}
+           post('send',JSON.stringify({scopePath:['Room','Quinoa'],type:'QuinoaCommand',requestId:id,commandSequence:seq++,command}))
+           toast('Sent once · waiting for the server');render();setTimeout(()=>{if(pending?.id===id){pending=null;toast('Unconfirmed · check inventory before retrying');render()}},8500)
+          }
+          const $=id=>document.getElementById(id),post=(op,s='')=>window.webkit.messageHandlers.garden.postMessage({op,s}),save=()=>post('save',JSON.stringify(prefs)),esc=s=>String(s??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
+          let lastMarkup='',page='Home',filter='All',query='',timer,toastID,snapshot,returning=false
+          const icons={Home:'M3 11L12 3 21 11V21H15V14H9V21H3Z',Pets:'M5 19Q3 16 8 12Q12 7 16 12Q21 16 19 19Q18 21 12 19Q6 21 5 19ZM3 8a1.6 2 0 1 0 3 0a1.6 2 0 1 0 -3 0M9 5a1 2 0 1 0 2 0a1 2 0 1 0 -2 0M15 5a1 2 0 1 0 2 0a1 2 0 1 0 -2 0M19 9a1 2 0 1 0 2 0a1 2 0 1 0 -2 0',Shops:'M2 3H5L8 16H19L22 7H6M9 20h1M17 20h1',Alerts:'M4 17H20L18 14V10A6 6 0 0 0 6 10V14ZM10 21H14M12 2V4',Settings:'M3 7H21M3 17H21M8 4V10M16 14V20'}
+          function toast(s){$('toast').textContent=s;$('toast').hidden=false;clearTimeout(toastID);toastID=setTimeout(()=>$('toast').hidden=true,5000)}
+          function schedule(){if(!timer)timer=setTimeout(()=>{timer=0;render()},500)}
+          const btn=(name,op,cls='primary wide')=>'<button class="'+cls+'" data-op="'+op+'">'+name+'</button>',section=(s,go='',label='Open')=>'<div class=head><h2>'+s+'</h2>'+(go?'<button class=link data-go="'+go+'">'+label+'</button>':'')+'</div>',empty=s=>'<div class=card><p>'+s+'</p></div>',toggle=(id,label)=>'<label class=row>'+label+'<input class=toggle type=checkbox data-toggle='+id+' '+(prefs[id]?'checked':'')+'></label>',clock=end=>end?'<b data-time="'+Number(end)+'"></b>':'—'
+          function tick(){document.querySelectorAll('[data-time]').forEach(el=>{let n=Math.max(0,Math.ceil((Number(el.dataset.time)-Date.now())/1000));el.textContent=n?(n>=3600?Math.floor(n/3600)+'h ':'')+Math.floor(n/60)%60+':'+String(n%60).padStart(2,'0'):'Updating…'})}
+          function sky(){let w=forecast.weather||{},future=(w.upcoming||[]).filter(x=>Date.parse(x.startsAt)>Date.now()).sort((a,b)=>Date.parse(a.startsAt)-Date.parse(b.startsAt)),now=w.current&&Date.parse(w.current.endsAt)>Date.now()?w.current:null,end=Date.parse(now?.endsAt||future[0]?.startsAt),name=full?.child?.data?.weather||now?.name||now?.weatherId||(forecast.weather||full?.child?.data?'Clear Skies':'Waiting for weather');return '<div class=sky><div class=flex><div class=grow><b class=muted>Weather now</b><h1>'+esc(clean(name==='Sunny'?'Clear Skies':name))+'</h1>'+(end?'Ends in '+clock(end):'<small>Schedule unavailable</small>')+'</div><div class=cloud>☁︎</div></div>'+(future.length?'<div class=chips>'+future.slice(0,3).map(x=>'<span>'+esc(x.name||x.weatherId)+' &nbsp;'+clock(Date.parse(x.startsAt))+'</span>').join('')+'</div>':'')+'</div>'}
+          function petCards(){return pets.length?'<div class="grid pets">'+pets.map(p=>{let cap=catalog[p.petSpecies]?.coinsToFullyReplenishHunger||p.maxHunger,percent=cap?Math.max(0,Math.min(100,Math.round(100*p.hunger/cap))):null,c=percent===null?'#967aff':percent<40?'#ffce76':'#87ebba';return '<div class=pet><div class=ring style="--color:'+c+';--fed:'+(percent||0)+'%"><div><img alt="🐾" src="https://mg-api.ariedam.fr/assets/sprites/pets/'+encodeURIComponent(p.petSpecies)+'.png"></div></div><b>'+esc(p.name||clean(p.petSpecies))+'</b><small style="color:'+c+'">'+(percent===null?Math.round(p.hunger||0)+' food':percent+'% fed')+'</small></div>'}).join('')+'</div>':empty(connected?'No active pets reported.':'Connect to see your active pets.')}
+          function rows(list){return list.map(i=>{let marked=prefs.marks.includes(i.key);return '<div class=row><button class=watch aria-label="Toggle stock alert" data-star="'+esc(i.key)+'">'+(marked?'★':'☆')+'</button><div class=grow><b>'+esc(clean(i.id))+'</b><p>'+esc(clean(i.shop))+' · '+(available(i)?'<span class=mint>'+i.n+' left</span>':!connected?'Offline':!mine?'Waiting':i.end&&i.end<=Date.now()?'Updating':'Sold out')+'</p></div>'+(available(i)&&!guest?'<button class=primary data-buy="'+esc(i.key)+'" '+(pending?'disabled':'')+'>Buy 1</button>':'')+'</div>'}).join('')}
+          function allItems(){let by=new Map(stock.map(i=>[i.key,i]));for(let key of Object.keys(prefs.seen)){let [shop,type,id]=key.split('|');if(!by.has(key))by.set(key,{key,shop,type,id,n:0})}return [...by.values()].sort((a,b)=>Number(available(b))-Number(available(a))||a.id.localeCompare(b.id))}
+          function shopList(){let list=allItems().filter(i=>(filter==='All'||i.shop===filter)&&clean(i.id).toLowerCase().includes(query.toLowerCase()));return rows(list)||empty('No matching items. Connect to a room to load shop inventory.')}
+          function render(){
+           $('room').textContent=(prefs.room||'Choose a room')+(connected?' · '+players.length+' players':'');$('status').textContent=connected?(guest?'Guest':'● Online'):status==='Offline'?'Offline':'Connecting'===status.slice(0,10)?'Connecting':'Details';$('status').className='pill '+(connected&&!guest?'live':'')
+           if(document.activeElement===$('code')&&$('code'))return
+           if(document.activeElement===$('search')&&$('search')){$('results').innerHTML=shopList();return}
+           $('nav').innerHTML=Object.entries(icons).map(([n,d])=>'<button data-go='+n+' class="'+(page===n?'on':'')+'"><svg viewBox="0 0 24 24" fill=none stroke=currentColor stroke-width=2.1 stroke-linecap=round stroke-linejoin=round><path d="'+d+'"/></svg>'+n+'</button>').join('')
+           let marked=allItems().filter(i=>prefs.marks.includes(i.key)),hot=marked.filter(available),text=''
+           const session=(!connected?'<p>'+esc(status)+'</p>':guest?'<p>Guest session. Sign in with Discord to buy.</p>':!mine?'<p>Waiting for your garden slot…</p>':'<p class=price>'+Number(mine.coinsCount||0).toLocaleString()+' coins</p>')
+           if(page==='Home')text=sky()+'<div class=card>'+session+(connected?btn('Disconnect','stop','wide'):btn(prefs.room?'Connect AFK':'Set up AFK',prefs.room?'connect':'setup'))+btn('Play in game','play','wide')+'</div>'+toggle('awake','Keep screen awake')+(hot.length?section('In stock now','Alerts')+rows(hot):'')+section('Your pets','Pets','See all')+petCards()+section('Shop restocks','Shops')+'<div class=grid>'+Object.entries(cycles).map(([k,v])=>'<button class=row data-shop="'+esc(k)+'"><span>'+esc(clean(k))+'</span>'+clock(v.end)+'</button>').join('')+'</div>'+(!Object.keys(cycles).length?empty('Shop timers appear when the room sends stock.'): '')
+           if(page==='Pets')text=section('Your pets')+petCards()+pets.map(p=>'<div class=card><h3>'+esc(clean(p.petSpecies))+'</h3><p>'+esc(p.name)+' · '+Math.floor(p.xp||0)+' XP</p><p>'+esc((p.abilities||[]).map(a=>clean(a?.abilityId||a?.type||a?.id||a)).join(' · '))+'</p></div>').join('')
+           if(page==='Shops')text=section('Shops','Alerts','★ '+marked.length)+session+'<p>Star items to track them. Buy 1 uses game coins.</p><input id=search placeholder="Find an item" value="'+esc(query)+'"><div class=chips>'+['All',...new Set(allItems().map(i=>i.shop))].map(k=>'<button class="'+(filter===k?'on':'')+'" data-filter="'+esc(k)+'">'+esc(clean(k))+'</button>').join('')+'</div><div id=results>'+shopList()+'</div>'
+           if(page==='Alerts')text=section('Watchlist','Shops','Add items')+toggle('alerts','Stock notifications')+'<p>Alerts need an active room. Keep the app open and unlocked. Each new stock cycle can trigger one alert.</p>'+section('Available now')+(rows(hot)||empty('No marked items available.'))+section('Waiting')+(rows(marked.filter(i=>!available(i)))||empty('Star an item in Shops to watch it.'))
+           if(page==='Settings')text=section('Session')+session+btn('Sign in with Discord','login')+'<div class=card><h3>Room code</h3><p>Enter your room or create a random code.</p><input id=code '+(connected?'disabled':'')+' maxlength=64 autocapitalize=none autocomplete=off class=wide value="'+esc(prefs.room)+'">'+btn('Generate room code','random','wide')+btn(connected?'Disconnect':'Connect AFK',connected?'stop':'connect')+'</div>'+toggle('awake','Keep screen awake')+toggle('alerts','Stock notifications')+empty('Sign in on Magic Garden, then tap Return to AFK. Play pauses the AFK connection. Locking your iPhone may interrupt monitoring. The public pet catalog and sprites come from mg-api.ariedam.fr. Session cookies stay in WebKit and are sent only to Magic Garden.')+section('Garden Watch · 0.3')
+           if(lastMarkup!==text){$('body').innerHTML=text;lastMarkup=text}tick()
+          }
+          function go(name){page=name;document.activeElement?.blur();render();scrollTo(0,0)}
+          function connect(){if(!prefs.room){go('Settings');return}reset('Connecting…');post('connect',prefs.room)}
+          function receive(kind,value){
+           if(kind==='init'){Object.assign(prefs,JSON.parse(value));post('awake',prefs.awake?'on':'off')}
+           if(kind==='frame'){try{frame(JSON.parse(value))}catch(e){if(full){reset('Syncing…');post('reset')}}return}
+           if(kind==='status'){reset(value);return}
+           if(kind==='catalog')catalog=value
+           if(kind==='forecast')forecast=value
+           if(kind==='notice')toast(value)
+           if(kind==='returned'){if(returning&&prefs.room){go('Home');connect()}else go('Settings');return}
+           render()
+          }
+          document.oninput=e=>{if(e.target.id==='search'){lastMarkup='';query=e.target.value;$('results').innerHTML=shopList()}if(e.target.id==='code'){prefs.room=e.target.value.trim().split('/').pop().toLowerCase();save()}}
+          document.onchange=e=>{let k=e.target.dataset.toggle;if(!k)return;prefs[k]=e.target.checked;save();if(k==='alerts'&&prefs.alerts)post('allow');if(k==='awake')post('awake',prefs.awake?'on':'off');render()}
+          document.onclick=e=>{
+           const b=e.target.closest('button');if(!b)return;let {op,go:dest,shop,star,buy,filter:f}=b.dataset
+           if(dest){if(dest==='Shops'){query='';filter='All'}go(dest);return}
+           if(shop||f){filter=shop||f;query='';go('Shops');return}
+           if(star){let n=prefs.marks.indexOf(star);if(n<0){prefs.marks.push(star);if(!prefs.alerts){prefs.alerts=true;post('allow')}toast('Added to watchlist')}else prefs.marks.splice(n,1);save();render();return}
+           if(buy){let i=stock.find(x=>x.key===buy);if(!available(i)||pending||guest)return;snapshot={...i,session:full,me};$('dialog').innerHTML='<h2>Buy 1 '+esc(clean(i.id))+'?</h2><p>'+esc(i.shop)+' shop · '+i.n+' left</p><p>'+(Number.isFinite(i.price)?i.price.toLocaleString()+' coins':'The game sets the coin price. Check the in-game shop first if unsure.')+'</p>'+btn('Confirm purchase','confirm')+btn('Cancel','cancel','wide');$('dialog').showModal();return}
+           if(op==='confirm'||op==='cancel'){$('dialog').close();if(op==='confirm')purchase(snapshot);snapshot=null;return}
+           if(op==='setup')go('Settings')
+           if(op==='random'){if(connected){toast('Disconnect before changing rooms');return}prefs.room=Array.from(crypto.getRandomValues(new Uint8Array(10)),v=>String.fromCharCode(97+v%26)).join('');save();render()}
+           if(op==='connect'){if(!prefs.room){toast('Enter or generate a room code');return}go('Home');connect()}
+           if(op==='login'||op==='play'){returning=connected||op==='login';post(op,op==='play'?prefs.room:'')}
+           if(op==='stop')post('stop')
+          }
+          setInterval(tick,1000);post('init')
+          APPJS
+          node --check "$app/app.js"
+          cat > check.cjs <<'TEST'
+          const fields={Seed:'species',Tool:'toolId',Egg:'eggId',Decor:'decorId'}
+          let full,me,seq=1,status='Offline',prefs={room:'',marks:[],seen:{},alerts:false,awake:false},forecast={},catalog={},stock=[],pets=[],players=[],mine,cycles={},pending=null,previous={},connected=false,guest=false
+          const clean=s=>String(s??'').replace(/([a-z])([A-Z])/g,'$1 $2').replace(/_/g,' '),valid=s=>typeof s==='string'&&/^[\w .'-]{1,90}$/.test(s)
+          function patch(p){
+           if(p.path===''){full=p.value;return}
+           let path=p.path.split('/').slice(1).map(x=>x.replace(/~1/g,'/').replace(/~0/g,'~'))
+           if(path.some(k=>['__proto__','constructor','prototype'].includes(k)))throw Error()
+           let k=path.pop(),a=path.reduce((v,key)=>v[key],full)
+           if(Array.isArray(a)&&p.op==='add')a.splice(k==='-'?a.length:Number(k),0,p.value)
+           else if(p.op==='remove'){if(Array.isArray(a))a.splice(Number(k),1);else delete a[k]}
+           else if(p.op==='replace'||p.op==='add')a[k]=p.value
+           else throw Error()
+          }
+          function reset(reason){full=null;connected=false;guest=false;status=reason;stock=[];mine=null;pets=[];players=[];pending=null;cycles={};render()}
+          function frame(m){
+           if(m.type==='QuinoaCommandResult'){
+            if(pending&&m.requestId===pending.id){if(m.ok===false){pending=null;toast('Purchase rejected · '+String(m.code||'Check balance or inventory'))}else toast('Request received · checking stock');render()}return
+           }
+           if(m.type==='Welcome'){full=m.fullState;me=m.selfPlayerId;seq=Number(m.executedCommandSequence||0)+1;connected=true;status='Online';cycles={}}
+           else {if(!full)return;const list=m.state?.patches||m.patches;if(!Array.isArray(list)||!list.length)return;for(let p of list)patch(p)}
+           const game=full?.child?.data||{};players=Object.values(full?.data?.players||{}).filter(Boolean)
+           const player=players.find(x=>x.id===me),db=player?.discordUserId||player?.databaseUserId
+           guest=!!player&&!db&&!player?.discordId
+           mine=Object.values(game.userSlots||{}).find(x=>x&&((me&&[x.userId,x.playerId,x.data?.playerId].includes(me))||(db&&[x.databaseUserId,x.discordUserId,x.data?.databaseUserId,x.data?.userId].includes(db))))?.data
+           pets=(mine?.petSlots||[]).filter(Boolean);stock=[];let notices=[],dirty=false
+           for(let [shop,store] of Object.entries(game.shops||{})){
+            if(!valid(shop)||!Array.isArray(store?.inventory))continue
+            let old=cycles[shop],secs=store.secondsUntilRestock
+            const end=Number(store.deadlineMs)||(secs!=null?(old?.secs===secs?old.end:Date.now()+secs*1000):0)
+            cycles[shop]={end,secs};const cycle=String(store.restockId??store.startedAtMs??store.deadlineMs??'')
+            const entry=mine?.shopPurchases?.[shop],counts=entry&&(!store.restockId||entry.restockId===store.restockId)?entry.purchases:{}
+            for(let row of store.inventory){
+             const type=row?.itemType,field=fields[type],id=row?.[field];if(!valid(id)||!field)continue
+             const key=[shop,type,id].join('|'),n=Math.max(0,Number(row.initialStock||0)-Number(counts?.[id]||0)),price=Number(row.coinPrice??row.priceCoins??row.price)
+             const item={shop,type,id,key,n,cycle,end,price};stock.push(item)
+             if(!prefs.seen[key]){prefs.seen[key]=true;dirty=true}
+             if(pending?.key===key&&pending.cycle===cycle&&n<pending.n){toast(clean(id)+' · stock updated to '+n);pending=null}
+             if(prefs.alerts&&prefs.marks.includes(key)&&available(item)&&(!previous[key]||previous[key]!==('live'+cycle))) notices.push(clean(id)+' × '+n)
+            }
+           }
+           if(mine){previous=Object.fromEntries(stock.map(i=>[i.key,available(i)?'live'+i.cycle:'']));if(notices.length){let s=notices.join(', ');toast('In stock · '+s);post('notify',s)}}
+           if(dirty)save();schedule()
+          }
+          function available(i){return !!(connected&&mine&&i&&i.n>0&&(!i.end||i.end>Date.now()))}
+          function purchase(snapshot){
+           const i=stock.find(x=>x.key===snapshot.key)
+           if(pending||guest||!available(i)||snapshot.cycle!==i.cycle||snapshot.me!==me||snapshot.session!==full||!Object.is(i.price,snapshot.price)){toast('Stock or session changed. Review the shop.');return}
+           const id=globalThis.crypto?.randomUUID?.()||'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g,k=>{const v=crypto.getRandomValues(new Uint8Array(1))[0]%16;return(k==='x'?v:(v&3)|8).toString(16)});pending={...i,id};const command={type:'PurchaseShopItem',shop:i.shop,viewMode:'list',item:{itemType:i.type,[fields[i.type]]:i.id}}
+           post('send',JSON.stringify({scopePath:['Room','Quinoa'],type:'QuinoaCommand',requestId:id,commandSequence:seq++,command}))
+           toast('Sent once · waiting for the server');render();setTimeout(()=>{if(pending?.id===id){pending=null;toast('Unconfirmed · check inventory before retrying');render()}},8500)
+          }
+          const assert=require('node:assert/strict'), calls=[]
+          function post(op,s){calls.push([op,s])}
+          function render(){} function schedule(){} function toast(){} function save(){} function setTimeout(){}
+          const key='seed|Seed|Carrot';prefs.marks=[key];prefs.alerts=true
+          const user={userId:'a',data:{shopPurchases:{seed:{restockId:'old',purchases:{Carrot:8}}}}},shop={restockId:'now',inventory:[{itemType:'Seed',species:'Carrot',initialStock:0}]}
+          frame({type:'Welcome',executedCommandSequence:4,selfPlayerId:'a',fullState:{data:{players:[{id:'a',discordUserId:'db'}]},child:{data:{userSlots:[user],shops:{seed:shop}}}}})
+          const change=(path,value)=>frame({type:'RoomFrame',state:{patches:[{op:'replace',path:'/child/data/shops/seed/'+path,value}]}})
+          const count=op=>calls.filter(x=>x[0]===op).length
+          const snap=()=>({...stock[0],session:full,me})
+          assert.equal(count('notify'),0);change('inventory/0/initialStock',3);change('inventory/0/initialStock',3);assert.equal(count('notify'),1);assert.equal(stock[0].n,3)
+          const old=snap();change('restockId','next');purchase(old);assert.equal(count('send'),0);assert.equal(count('notify'),2)
+          user.data.shopPurchases.seed={restockId:'next',purchases:{Carrot:2}};change('inventory/0/initialStock',3);assert.equal(stock[0].n,1)
+          let fresh=snap();change('inventory/0/initialStock',2);purchase(fresh);assert.equal(count('send'),0)
+          change('inventory/0/initialStock',3);purchase(snap());purchase(snap());assert.equal(count('send'),1)
+          const sent=JSON.parse(calls.find(x=>x[0]==='send')[1]);assert.equal(sent.commandSequence,5);assert.equal(sent.command.item.species,'Carrot');assert.equal(sent.command.viewMode,'list');pending=null;change('deadlineMs',1);purchase(snap());assert.equal(count('send'),1)
+          reset('Offline');purchase(fresh);assert.equal(count('send'),1);console.log('Stock, alert, and purchase tests passed')
+          TEST
+          node check.cjs
           python3 - <<'PY'
           import plistlib
           with open('Payload/Garden.app/Info.plist','wb') as f:
-              plistlib.dump(dict(CFBundleIdentifier='com.huypham.gardenwatch',CFBundleExecutable='Garden',CFBundleName='Garden',CFBundleDisplayName='Garden Watch',CFBundlePackageType='APPL',CFBundleVersion='2',CFBundleShortVersionString='0.2',CFBundleInfoDictionaryVersion='6.0',MinimumOSVersion='16.0',LSRequiresIPhoneOS=True,UIDeviceFamily=[1,2],UILaunchScreen={},UISupportedInterfaceOrientations=['UIInterfaceOrientation'+x for x in ['Portrait','LandscapeLeft','LandscapeRight','PortraitUpsideDown']]),f)
+              plistlib.dump(dict(CFBundleIdentifier='com.huypham.gardenwatch',CFBundleExecutable='Garden',CFBundleName='Garden',CFBundleDisplayName='Garden Watch',CFBundlePackageType='APPL',CFBundleVersion='3',CFBundleShortVersionString='0.3',CFBundleInfoDictionaryVersion='6.0',MinimumOSVersion='16.0',LSRequiresIPhoneOS=True,UIDeviceFamily=[1,2],UILaunchScreen={},UISupportedInterfaceOrientations=['UIInterfaceOrientation'+x for x in ['Portrait','LandscapeLeft','LandscapeRight','PortraitUpsideDown']]),f)
           PY
           xcrun --sdk iphoneos swiftc -parse-as-library -swift-version 5 -target arm64-apple-ios16.0 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" -O Main.swift -o "$app/Garden"
           plutil -lint "$app/Info.plist"
