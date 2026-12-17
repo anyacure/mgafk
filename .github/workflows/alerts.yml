@@ -80,37 +80,48 @@ jobs:
           MINT = 0x49D6A2
           PAGE = 6
           
-          def card(title, body, color=PURPLE):
-              e = discord.Embed(title=title, description=body, color=color)
-              e.set_author(name='Moonleaf  •  Magic Garden')
-              e.set_footer(text='by huycute  •  Public stock before personal purchases')
-              return e
+          ui = discord.ui
+          T = ui.TextDisplay
+          Row = ui.ActionRow
           
           def detail(app,k):
-              end,qty,price=app.stock[k]
-              cost = f'  ·  {price:,} coins each' if isinstance(price,(int,float)) else ''
-              return f'**×{qty}**{cost}  ·  <t:{int(end)}:R>'
+              end, qty, price = app.stock[k]
+              cost = f' · {price:,} coins each' if isinstance(price,(int,float)) else ''
+              return f'**{qty} left**{cost} · refresh <t:{int(end)}:R>'
           
-          def alert_card(app,k):
-              end,qty,price=app.stock[k]
-              shop=k.split('/')[0].title()
-              e=discord.Embed(color=MINT)
-              e.add_field(name='Shop', value=shop)
-              if isinstance(price,(int,float)): e.add_field(name='Each',value=f'{price:,} coins')
-              e.add_field(name='Next refresh',value=f'<t:{int(end)}:R>')
-              e.set_footer(text='Moonleaf  •  Public shop stock')
-              return e
-          
-          class OpenMenu(discord.ui.View):
-              def __init__(self, app):
-                  super().__init__(timeout=None)
+          class OpenMenu(ui.LayoutView):
+              def __init__(self, app, title='Moonleaf', body='Magic Garden', color=PURPLE, permanent=True):
+                  super().__init__(timeout=None if permanent else 180)
                   self.app = app
-                  self.add_item(discord.ui.Button(label='Open game',url='https://magicgarden.gg/'))
+                  row = Row()
+                  for label,mode,uid in [('Dashboard','Stock','moonleaf:home:v2'),('Watchlist','Watching','moonleaf:watch:v3')]:
+                      button = ui.Button(label=label,custom_id=uid,style=discord.ButtonStyle.primary if mode=='Stock' else discord.ButtonStyle.secondary)
+                      async def open_panel(interaction, target=mode):
+                          if interaction.user.id==app.owner.id:
+                              await interaction.response.send_message(**Panel(app,target).render())
+                      button.callback = open_panel
+                      row.add_item(button)
+                  row.add_item(ui.Button(label='Open game',url='https://magicgarden.gg/'))
+                  self.add_item(ui.Container(T('## '+title),ui.Separator(),T(body),row,accent_colour=color))
           
-              @discord.ui.button(label='Dashboard',emoji='🌿',style=discord.ButtonStyle.primary,custom_id='moonleaf:home:v2')
-              async def dashboard(self, interaction, button):
-                  if interaction.user.id != self.app.owner.id: return
-                  await interaction.response.send_message(**Panel(self.app).render())
+          def alert_card(app,k=None):
+              if k is None:
+                  title='Moonleaf test · Carrot Seed'
+                  shop,qty,price,end='Seed',12,10,int(time.time())+300
+                  footer='Test only · Sample stock'
+              else:
+                  end,qty,price=app.stock[k]
+                  name=app.state['names'][k].rsplit(' [',1)[0]
+                  title=f'{name} restocked!  ×{qty}'
+                  shop=k.split('/')[0].title()
+                  footer='Moonleaf by huycute · Public stock before purchases'
+              coins=f'**{price:,}** coins each  ·  **{price*qty:,}** total' if isinstance(price,(int,float)) else 'Check price in game'
+              body=f'''**{shop} shop**  ·  {qty} available
+          {coins}
+          
+          Refreshes <t:{int(end)}:R>  ·  <t:{int(end)}:t>
+          -# {footer}'''
+              return OpenMenu(app,title,body,MINT,False)
           
           class Search(discord.ui.Modal, title='Search every shop'):
               query = discord.ui.TextInput(label='Item or shop name',placeholder='Apple, egg, watering can…',max_length=60)
@@ -120,7 +131,7 @@ jobs:
               async def on_submit(self, interaction):
                   await self.panel.act(interaction, 'query', [self.query.value])
           
-          class Panel(discord.ui.View):
+          class Panel(ui.LayoutView):
               def __init__(self, app, mode='Stock', query=''):
                   super().__init__(timeout=1800)
                   self.app, self.mode, self.query = app, mode, query
@@ -130,7 +141,7 @@ jobs:
                   async def click(interaction):
                       await self.act(interaction,action,interaction.data.get('values',[]))
                   widget.callback = click
-                  self.add_item(widget)
+                  self.groups.setdefault(widget.row,Row()).add_item(widget)
           
               async def act(self, interaction, action, values):
                   app = self.app
@@ -182,11 +193,21 @@ jobs:
                   if self.note: text += '\n✅ '+self.note
                   if not shown: text += '\nTry **Catalog** or **Search** to add items.'
                   title={'Stock':'In stock','Catalog':'Catalog','Watching':'Watchlist'}[self.mode]
-                  e = discord.Embed(title=title+'  /  '+(self.shop.title() or 'All shops'),description=text,color=MINT if self.mode=='Stock' and fresh else PURPLE)
-                  e.set_footer(text=f'Moonleaf  •  {len(rows)} items  •  {self.page+1}/{pages}')
+                  self.groups={}
+                  header = T(f'''## {title}  ·  {self.shop.title() or "All shops"}
+          {text}''')
+                  entries=[]
                   for k in shown:
                       label,shop=names[k].rsplit(' [',1)
-                      e.add_field(name=('⭐ ' if k in watch else '')+label[:170]+'  ·  '+shop[:-1].title()+'  #'+str(list(names).index(k)+1),value=detail(app,k) if k in live else ('Out of stock' if fresh else 'Checking stock'),inline=False)
+                      meta = detail(app,k) if k in live else ('Out of stock' if fresh else 'Checking stock')
+                      action='Remove' if k in watch else 'Watch'
+                      btn=ui.Button(label=action,style=discord.ButtonStyle.secondary if k in watch else discord.ButtonStyle.success)
+                      async def toggle(interaction, item=k, verb=action):
+                          await self.act(interaction,verb,[item])
+                      btn.callback=toggle
+                      heading=('⭐ ' if k in watch else '')+discord.utils.escape_markdown(label[:110])
+                      entries.append(ui.Section(T(f'''**{heading}**  ·  {shop[:-1].title()}  #{list(names).index(k)+1}
+          -# {meta}'''),accessory=btn))
                   for action in ['Stock','Catalog','Watching','Search']:
                       self.control(discord.ui.Button(label=action,row=0,style=discord.ButtonStyle.primary if action==self.mode else discord.ButtonStyle.secondary),action)
                   shops = ['']+sorted({k.split('/')[0] for k in names})[:24]
@@ -197,7 +218,13 @@ jobs:
                       if options: self.control(discord.ui.Select(row=row,placeholder=action+' items on this page',max_values=len(options),options=options),action)
                   for action,disabled in [('Previous',self.page==0),('Next',self.page+1==pages),('Refresh',False),('Resume' if s['paused'] else 'Pause',False)]:
                       self.control(discord.ui.Button(label=action,disabled=disabled,row=4),action)
-                  return dict(embed=e,view=self)
+                  box=ui.Container(header,self.groups[0],self.groups[1],ui.Separator(),*entries,accent_colour=MINT if self.mode=='Stock' and fresh else PURPLE)
+                  self.add_item(box)
+                  for idx in (2,3):
+                      if idx in self.groups: self.add_item(self.groups[idx])
+                  self.add_item(T(f'-# Moonleaf  ·  {len(rows)} items  ·  Page {self.page+1} of {pages}'))
+                  self.add_item(self.groups[4])
+                  return dict(view=self)
           
           class Garden(discord.Client):
               async def setup_hook(self):
@@ -224,10 +251,10 @@ jobs:
                   page = ''
                   for line in lines:
                       if len(page)+len(line)>1850:
-                          await self.owner.send(embed=card("Garden updates",page),view=OpenMenu(self))
+                          await self.owner.send(view=OpenMenu(self,"Garden updates",page,permanent=False))
                           page = ''
                       page += line + '\n'
-                  await self.owner.send(embed=card('Garden updates',page or 'No matches. Try Search.'),view=OpenMenu(self))
+                  await self.owner.send(view=OpenMenu(self,'Garden updates',page or 'No matches. Try Search.',permanent=False))
           
               async def notify(self):
                   s = self.state
@@ -237,9 +264,7 @@ jobs:
                   for k in keys:
                       end, qty, _ = self.stock[k]
                       if end <= time.time(): continue
-                      name = s['names'][k].rsplit(' [',1)[0]
-                      text = f'🔔 {name} restocked! ×{qty} available'
-                      await self.owner.send(content=text, embed=alert_card(self,k), view=OpenMenu(self), silent=False)
+                      await self.owner.send(view=alert_card(self,k),silent=False)
                       s['sent'][k] = end
                       self.save()
           
@@ -288,11 +313,11 @@ jobs:
                   def line(k):
                       return ('⭐ ' if k in watch else '') + str(keys.index(k)+1) + ' · ' + names[k]
                   if cmd=='test':
-                      return await self.owner.send(content='🔔 Moonleaf test • Your restock DMs are working.',silent=False,view=OpenMenu(self))
+                      return await self.owner.send(view=alert_card(self),silent=False)
                   if cmd in ('menu','start','dashboard','help','list','mine','find','stock'):
                       mode = {'list':'Catalog','mine':'Watching','find':'Catalog'}.get(cmd,'Stock')
                       return await self.owner.send(**Panel(self,mode,arg).render())
-                  if cmd=='commands': return await self.owner.send(embed=card('Commands',HELP),view=OpenMenu(self))
+                  if cmd=='commands': return await self.owner.send(view=OpenMenu(self,'Commands',HELP,permanent=False))
                   if cmd in ('watch','unwatch') and arg:
                       out = []
                       for part in arg.split(',')[:100]:
@@ -318,7 +343,7 @@ jobs:
                           s['paused'] = cmd=='pause'
                           self.save()
                       stamp = f'<t:{int(self.checked)}:R>' if self.checked else 'waiting for first update'
-                      await self.owner.send(embed=card("Alert settings", ("Paused" if s["paused"] else "Enabled") + f" · {len(watch)} selected · last check {stamp}"),view=OpenMenu(self))
+                      await self.owner.send(view=OpenMenu(self,"Alert settings", ("Paused" if s["paused"] else "Enabled") + f" · {len(watch)} selected · last check {stamp}",permanent=False))
                       if cmd=='resume': await self.notify()
                   else: await self.owner.send(**Panel(self).render())
           
@@ -331,23 +356,33 @@ jobs:
                   input('Invalid bot token. Press Enter to exit.')
           END_FILE
           cat > README.txt <<'END_FILE'
-          Moonleaf Discord restock alerts by huycute • v2.1
+          Moonleaf Discord restock alerts by huycute • v3.0
           
           Updating? Stop the previous bot first and use the same bot token and Windows account to keep your watchlist.
           
           1. In https://discord.com/developers/applications create a personal application. Under Bot generate a bot token. Keep it secret. No privileged intents or admin permissions needed.
           2. Extract the archive and launch MoonleafAlerts.exe. Paste your BOT token into the hidden terminal prompt and press Enter. Never use your own Discord login token. The program does not save your bot token.
           3. Open the invite URL printed by the bot and add it to a server you manage. Allow DMs from server members. Right-click the bot in Discord and choose Message. Only the application owner can use it.
-          4. DM test to verify notifications. DM menu to open the interactive dashboard. Choose Catalog, filter by shop or use Search, then select items from Watch. Watching shows your saved items. Refresh redraws the latest snapshot. Controls expire after 30 minutes of inactivity. DM menu again to reopen. DM commands for text shortcuts. Try watch 1, 2 to pick two item numbers. Check mine, status or stock. Remove with unwatch 1 or pause all with pause. Send resume to restart.
+          4. DM test to verify notifications. DM menu to open the Components V2 dashboard. Tap Watch next to an item or use the multi-select menu. Choose Catalog, filter by shop or use Search, then select items from Watch. Watching shows your saved items. Refresh redraws the latest snapshot. Controls expire after 30 minutes of inactivity. DM menu again to reopen. DM commands for text shortcuts. Try watch 1, 2 to pick two item numbers. Check mine, status or stock. Remove with unwatch 1 or pause all with pause. Send resume to restart.
           5. Leave the window open and the computer awake. Ctrl+C stops the bot. The bot checks public shops every 30 seconds while running. A closed event shop may need to open once for its catalog to appear. Already available items trigger one immediate alert. Saved selections and last alerted rotations live under .moonleaf-alerts in your user home folder. The bot does not connect to your game account or run AFK.
           
-          For a server use Python 3.12, install discord.py==2.5.2 and run python moonleaf.py with DISCORD_BOT_TOKEN supplied by your secret manager. Run only one instance.
+          For a server use Python 3.12, install discord.py==2.6.4 and run python moonleaf.py with DISCORD_BOT_TOKEN supplied by your secret manager. Run only one instance.
           END_FILE
           cat > test_bot.py <<'END_FILE'
           import asyncio, time, tempfile
           from unittest.mock import AsyncMock
           from pathlib import Path
           from moonleaf import *
+          def payload(msg):
+              assert 'embed' not in msg and 'content' not in msg
+              view=msg['view']
+              assert isinstance(view,discord.ui.LayoutView)
+              assert view.total_children_count<=40 and view.content_length()<=4000
+              parts=view.to_components()
+              assert parts[0]['type']==17
+              return json.dumps(parts,ensure_ascii=False)
+          def sections(msg):
+              return sum(isinstance(i,discord.ui.Section) for i in msg['view'].walk_children())
           async def test():
               with tempfile.TemporaryDirectory() as folder:
                   app = Garden(intents=discord.Intents(dm_messages=True))
@@ -367,9 +402,9 @@ jobs:
                   await app.command('watch Carrot Seed')
                   assert app.state['watch']==[key]
                   assert app.owner.send.await_count==2
-                  alert=app.owner.send.await_args.kwargs['content']
+                  alert=payload(app.owner.send.await_args.kwargs)
                   assert app.owner.send.await_args.kwargs['silent'] is False
-                  assert 'restocked' in alert and len(app.owner.send.await_args.kwargs['embed'].fields)==3
+                  assert 'restocked' in alert and 'coins each' in alert and 'Watchlist' in alert
                   assert 'Carrot' in alert and 'Aloe' not in alert
                   app.state=json.loads(app.path.read_text())
                   await app.notify()
@@ -382,20 +417,20 @@ jobs:
                   assert not matches(dict(watch=[key],sent={}),app.stock,now+400)
                   app.stock={key:(int(now)+600,5,8)}
                   await app.command('menu')
-                  assert 'In stock' in app.owner.send.await_args.kwargs['embed'].title
+                  assert 'In stock' in payload(app.owner.send.await_args.kwargs)
                   panel=Panel(app,'Catalog')
                   msg=panel.render()
-                  assert len(msg['embed'].fields)==6 and len(panel.to_components())<=5
+                  assert sections(msg)==6 and 'Catalog' in payload(msg)
                   assert OpenMenu(app).is_persistent()
                   interaction=AsyncMock()
                   interaction.user.id=123
                   await panel.act(interaction,'Next',[])
                   assert panel.page==1
                   await panel.act(interaction,'query',['Carrot'])
-                  assert panel.page==0 and 'Carrot' in panel.render()['embed'].fields[0].name
+                  assert panel.page==0 and 'Carrot' in payload(panel.render())
                   await panel.act(interaction,'Watch',[key])
                   await panel.act(interaction,'Watching',[])
-                  assert len(panel.render()['embed'].fields)==1
+                  assert sections(panel.render())==1
                   await panel.act(interaction,'Pause',[])
                   assert app.state['paused']
                   interaction.user.id=999
@@ -407,7 +442,7 @@ jobs:
                   await panel.act(interaction,'shop',['*'])
                   assert panel.shop==''
                   await app.command('test')
-                  assert 'Moonleaf test' in app.owner.send.await_args.kwargs['content']
+                  assert 'Moonleaf test' in payload(app.owner.send.await_args.kwargs)
                   app.state.update(paused=False,watch=[key],sent={})
                   end=int(now)+500
                   shop=dict(open=True,nextRestockAt=datetime.fromtimestamp(end).astimezone().isoformat(),items=[])
@@ -428,12 +463,12 @@ jobs:
           cat > fixture.json <<'END_FILE'
           {"shops":{"seed":{"open":true,"nextRestockAt":"2026-12-17T23:10:00.000Z","items":[{"itemId":"Carrot","itemType":"Seed","name":"Carrot Seed","coinPrice":10,"stock":12},{"itemId":"Cabbage","itemType":"Seed","name":"Cabbage Seed","coinPrice":30,"stock":4},{"itemId":"Strawberry","itemType":"Seed","name":"Strawberry Seed","coinPrice":50,"stock":12},{"itemId":"Aloe","itemType":"Seed","name":"Aloe Seed","coinPrice":135,"stock":16},{"itemId":"Beet","itemType":"Seed","name":"Beet Seed","coinPrice":210,"stock":10},{"itemId":"FavaBean","itemType":"Seed","name":"Fava Bean","coinPrice":250,"stock":8},{"itemId":"Blueberry","itemType":"Seed","name":"Blueberry Seed","coinPrice":400,"stock":6},{"itemId":"BurrosTail","itemType":"Seed","name":"Burro's Tail Cutting","coinPrice":93000,"stock":6}],"catalog":[{"itemId":"Carrot","itemType":"Seed","name":"Carrot Seed","coinPrice":10,"stock":12},{"itemId":"Cabbage","itemType":"Seed","name":"Cabbage Seed","coinPrice":30,"stock":4},{"itemId":"Strawberry","itemType":"Seed","name":"Strawberry Seed","coinPrice":50,"stock":12},{"itemId":"Aloe","itemType":"Seed","name":"Aloe Seed","coinPrice":135,"stock":16},{"itemId":"Beet","itemType":"Seed","name":"Beet Seed","coinPrice":210,"stock":10},{"itemId":"FavaBean","itemType":"Seed","name":"Fava Bean","coinPrice":250,"stock":8},{"itemId":"Blueberry","itemType":"Seed","name":"Blueberry Seed","coinPrice":400,"stock":6},{"itemId":"Apple","itemType":"Seed","name":"Apple Seed","coinPrice":500,"stock":0},{"itemId":"OrangeTulip","itemType":"Seed","name":"Tulip Seed","coinPrice":600,"stock":0},{"itemId":"Tomato","itemType":"Seed","name":"Tomato Seed","coinPrice":800,"stock":0},{"itemId":"Daffodil","itemType":"Seed","name":"Daffodil Seed","coinPrice":1000,"stock":0},{"itemId":"Corn","itemType":"Seed","name":"Corn Kernel","coinPrice":1300,"stock":0},{"itemId":"Watermelon","itemType":"Seed","name":"Watermelon Seed","coinPrice":2500,"stock":0},{"itemId":"Echeveria","itemType":"Seed","name":"Echeveria Cutting","coinPrice":2500,"stock":0},{"itemId":"Pumpkin","itemType":"Seed","name":"Pumpkin Seed","coinPrice":3000,"stock":0},{"itemId":"Pear","itemType":"Seed","name":"Pear Seed","coinPrice":6000,"stock":0},{"itemId":"Gentian","itemType":"Seed","name":"Gentian Seed","coinPrice":9000,"stock":0},{"itemId":"Coconut","itemType":"Seed","name":"Coconut Seed","coinPrice":10000,"stock":0},{"itemId":"Banana","itemType":"Seed","name":"Banana Seed","coinPrice":15000,"stock":0},{"itemId":"Lily","itemType":"Seed","name":"Lily Seed","coinPrice":20000,"stock":0},{"itemId":"Camellia","itemType":"Seed","name":"Camellia Seed","coinPrice":55000,"stock":0},{"itemId":"Peach","itemType":"Seed","name":"Peach Seed","coinPrice":85000,"stock":0},{"itemId":"BurrosTail","itemType":"Seed","name":"Burro's Tail Cutting","coinPrice":93000,"stock":6},{"itemId":"Cactus","itemType":"Seed","name":"Cactus Seed","coinPrice":200000,"stock":0},{"itemId":"Bamboo","itemType":"Seed","name":"Bamboo Seed","coinPrice":400000,"stock":0},{"itemId":"Chrysanthemum","itemType":"Seed","name":"Chrysanthemum Seed","coinPrice":670000,"stock":0},{"itemId":"Grape","itemType":"Seed","name":"Grape Seed","coinPrice":850000,"stock":0},{"itemId":"Pepper","itemType":"Seed","name":"Pepper Seed","coinPrice":1000000,"stock":0},{"itemId":"Lemon","itemType":"Seed","name":"Lemon Seed","coinPrice":2000000,"stock":0},{"itemId":"PassionFruit","itemType":"Seed","name":"Passion Fruit Seed","coinPrice":2750000,"stock":0},{"itemId":"DragonFruit","itemType":"Seed","name":"Dragon Fruit Seed","coinPrice":5000000,"stock":0},{"itemId":"Cacao","itemType":"Seed","name":"Cacao Bean","coinPrice":10000000,"stock":0},{"itemId":"Lychee","itemType":"Seed","name":"Lychee Pit","coinPrice":25000000,"stock":0},{"itemId":"Sunflower","itemType":"Seed","name":"Sunflower Seed","coinPrice":100000000,"stock":0},{"itemId":"Starweaver","itemType":"Seed","name":"Starweaver Pod","coinPrice":1000000000,"stock":0}]},"egg":{"open":true,"nextRestockAt":"2026-12-17T23:15:00.000Z","items":[{"itemId":"CommonEgg","itemType":"Egg","name":"Common Egg","coinPrice":100000,"stock":6},{"itemId":"UncommonEgg","itemType":"Egg","name":"Uncommon Egg","coinPrice":1000000,"stock":2}],"catalog":[{"itemId":"CommonEgg","itemType":"Egg","name":"Common Egg","coinPrice":100000,"stock":6},{"itemId":"UncommonEgg","itemType":"Egg","name":"Uncommon Egg","coinPrice":1000000,"stock":2},{"itemId":"RareEgg","itemType":"Egg","name":"Rare Egg","coinPrice":10000000,"stock":0},{"itemId":"LegendaryEgg","itemType":"Egg","name":"Legendary Egg","coinPrice":100000000,"stock":0},{"itemId":"MythicalEgg","itemType":"Egg","name":"Mythical Egg","coinPrice":1000000000,"stock":0}]},"tool":{"open":true,"nextRestockAt":"2026-12-17T23:10:00.000Z","items":[{"itemId":"WateringCan","itemType":"Tool","name":"Watering Can","coinPrice":5000,"stock":10},{"itemId":"PlanterPot","itemType":"Tool","name":"Planter Pot","coinPrice":25000,"stock":10},{"itemId":"Shovel","itemType":"Tool","name":"Garden Shovel","coinPrice":1000000,"stock":1},{"itemId":"FeedingTrough","itemType":"Decor","name":"Feeding Trough","coinPrice":10000000,"stock":1},{"itemId":"DecorShed","itemType":"Decor","name":"Decor Shed","coinPrice":null,"stock":1},{"itemId":"PetHutch","itemType":"Decor","name":"Pet Hutch","coinPrice":null,"stock":1},{"itemId":"SeedSilo","itemType":"Decor","name":"Seed Silo","coinPrice":null,"stock":1},{"itemId":"ToolShack","itemType":"Decor","name":"Tool Shack","coinPrice":null,"stock":1}],"catalog":[{"itemId":"WateringCan","itemType":"Tool","name":"Watering Can","coinPrice":5000,"stock":10},{"itemId":"PlanterPot","itemType":"Tool","name":"Planter Pot","coinPrice":25000,"stock":10},{"itemId":"HydroCleanser","itemType":"Tool","name":"Hydro Cleanser","coinPrice":1000000,"stock":0},{"itemId":"LunarCleanser","itemType":"Tool","name":"Lunar Cleanser","coinPrice":10000000,"stock":0},{"itemId":"Shovel","itemType":"Tool","name":"Garden Shovel","coinPrice":1000000,"stock":1},{"itemId":"GoldPotion","itemType":"Tool","name":"Gold Potion","coinPrice":250000000,"stock":0},{"itemId":"ReplenishPotion","itemType":"Tool","name":"Hunger Potion","coinPrice":null,"stock":0},{"itemId":"XPPotion","itemType":"Tool","name":"XP Potion","coinPrice":null,"stock":0},{"itemId":"FeedingTrough","itemType":"Decor","name":"Feeding Trough","coinPrice":10000000,"stock":1},{"itemId":"DecorShed","itemType":"Decor","name":"Decor Shed","coinPrice":null,"stock":1},{"itemId":"PetHutch","itemType":"Decor","name":"Pet Hutch","coinPrice":null,"stock":1},{"itemId":"SeedSilo","itemType":"Decor","name":"Seed Silo","coinPrice":null,"stock":1},{"itemId":"ToolShack","itemType":"Decor","name":"Tool Shack","coinPrice":null,"stock":1}]},"decor":{"open":true,"nextRestockAt":"2026-12-18T00:00:00.000Z","items":[{"itemId":"SmallRock","itemType":"Decor","name":"Small Garden Rock","coinPrice":1000,"stock":8},{"itemId":"MediumRock","itemType":"Decor","name":"Medium Garden Rock","coinPrice":2500,"stock":6},{"itemId":"LargeRock","itemType":"Decor","name":"Large Garden Rock","coinPrice":5000,"stock":2},{"itemId":"HayBale","itemType":"Decor","name":"Hay Bale","coinPrice":6000,"stock":2},{"itemId":"StringLights","itemType":"Decor","name":"String Lights","coinPrice":7000,"stock":4},{"itemId":"WoodBench","itemType":"Decor","name":"Wood Bench","coinPrice":10000,"stock":4},{"itemId":"WoodStoolShort","itemType":"Decor","name":"Short Wood Stool","coinPrice":8000,"stock":6},{"itemId":"WoodStool","itemType":"Decor","name":"Tall Wood Stool","coinPrice":12000,"stock":6},{"itemId":"WoodArch","itemType":"Decor","name":"Wood Arch","coinPrice":20000,"stock":4},{"itemId":"StoneBench","itemType":"Decor","name":"Stone Bench","coinPrice":1000000,"stock":4},{"itemId":"StoneArch","itemType":"Decor","name":"Stone Arch","coinPrice":4000000,"stock":4},{"itemId":"MarbleBench","itemType":"Decor","name":"Marble Bench","coinPrice":75000000,"stock":2},{"itemId":"MarbleArch","itemType":"Decor","name":"Marble Arch","coinPrice":100000000,"stock":2}],"catalog":[{"itemId":"SmallRock","itemType":"Decor","name":"Small Garden Rock","coinPrice":1000,"stock":8},{"itemId":"MediumRock","itemType":"Decor","name":"Medium Garden Rock","coinPrice":2500,"stock":6},{"itemId":"LargeRock","itemType":"Decor","name":"Large Garden Rock","coinPrice":5000,"stock":2},{"itemId":"HayBale","itemType":"Decor","name":"Hay Bale","coinPrice":6000,"stock":2},{"itemId":"StringLights","itemType":"Decor","name":"String Lights","coinPrice":7000,"stock":4},{"itemId":"WoodBench","itemType":"Decor","name":"Wood Bench","coinPrice":10000,"stock":4},{"itemId":"WoodStoolShort","itemType":"Decor","name":"Short Wood Stool","coinPrice":8000,"stock":6},{"itemId":"WoodStool","itemType":"Decor","name":"Tall Wood Stool","coinPrice":12000,"stock":6},{"itemId":"WoodArch","itemType":"Decor","name":"Wood Arch","coinPrice":20000,"stock":4},{"itemId":"WoodPergola","itemType":"Decor","name":"Wood Pergola","coinPrice":30000,"stock":0},{"itemId":"WoodBridge","itemType":"Decor","name":"Wood Bridge","coinPrice":40000,"stock":0},{"itemId":"WoodLampPost","itemType":"Decor","name":"Wood Lamp Post","coinPrice":80000,"stock":0},{"itemId":"WoodOwl","itemType":"Decor","name":"Wood Owl","coinPrice":90000,"stock":0},{"itemId":"WoodBirdhouse","itemType":"Decor","name":"Wood Birdhouse","coinPrice":100000,"stock":0},{"itemId":"WoodWindmill","itemType":"Decor","name":"Wood Windmill","coinPrice":500000,"stock":0},{"itemId":"StoneBench","itemType":"Decor","name":"Stone Bench","coinPrice":1000000,"stock":4},{"itemId":"StoneArch","itemType":"Decor","name":"Stone Arch","coinPrice":4000000,"stock":4},{"itemId":"StoneBridge","itemType":"Decor","name":"Stone Bridge","coinPrice":5000000,"stock":0},{"itemId":"StoneLampPost","itemType":"Decor","name":"Stone Lamp Post","coinPrice":8000000,"stock":0},{"itemId":"StoneGnome","itemType":"Decor","name":"Stone Gnome","coinPrice":9000000,"stock":0},{"itemId":"StoneGnomess","itemType":"Decor","name":"Stone Gnomess","coinPrice":9000000,"stock":0},{"itemId":"StonePedestal","itemType":"Decor","name":"Stone Pedestal","coinPrice":12000000,"stock":0},{"itemId":"MarbleBench","itemType":"Decor","name":"Marble Bench","coinPrice":75000000,"stock":2},{"itemId":"MarbleArch","itemType":"Decor","name":"Marble Arch","coinPrice":100000000,"stock":2},{"itemId":"MarbleBridge","itemType":"Decor","name":"Marble Bridge","coinPrice":150000000,"stock":0},{"itemId":"MarblePedestal","itemType":"Decor","name":"Marble Pedestal","coinPrice":180000000,"stock":0},{"itemId":"MarbleLampPost","itemType":"Decor","name":"Marble Lamp Post","coinPrice":200000000,"stock":0},{"itemId":"MarbleBlobling","itemType":"Decor","name":"Marble Blobling","coinPrice":300000000,"stock":0},{"itemId":"MarbleKnight","itemType":"Decor","name":"Marble Knight","coinPrice":400000000,"stock":0},{"itemId":"MiniFairyCottage","itemType":"Decor","name":"Mini Fairy Cottage","coinPrice":500000000,"stock":0},{"itemId":"StrawScarecrow","itemType":"Decor","name":"Straw Scarecrow","coinPrice":1000000000,"stock":0},{"itemId":"MiniFairyForge","itemType":"Decor","name":"Mini Fairy Forge","coinPrice":5000000000,"stock":0},{"itemId":"MiniFairyKeep","itemType":"Decor","name":"Mini Fairy Keep","coinPrice":25000000000,"stock":0},{"itemId":"MiniWizardTower","itemType":"Decor","name":"Mini Wizard Tower","coinPrice":75000000000,"stock":0},{"itemId":"MiniFairyCastle","itemType":"Decor","name":"Mini Fairy Castle","coinPrice":150000000000,"stock":0}]},"rain":{"open":true,"nextRestockAt":"2026-12-17T23:10:00.000Z","items":[{"itemId":"Clover","itemType":"Seed","name":"Clover Seed","coinPrice":170,"stock":14},{"itemId":"Delphinium","itemType":"Seed","name":"Delphinium Seed","coinPrice":300,"stock":8},{"itemId":"Mushroom","itemType":"Seed","name":"Mushroom Spore","coinPrice":150000,"stock":44},{"itemId":"VioletCort","itemType":"Seed","name":"Violet Cort Spore","coinPrice":520000,"stock":10},{"itemId":"RainWardShard","itemType":"Tool","name":"Rain Ward Shard","coinPrice":500000,"stock":4}],"catalog":[{"itemId":"Clover","itemType":"Seed","name":"Clover Seed","coinPrice":170,"stock":14},{"itemId":"Delphinium","itemType":"Seed","name":"Delphinium Seed","coinPrice":300,"stock":8},{"itemId":"Mushroom","itemType":"Seed","name":"Mushroom Spore","coinPrice":150000,"stock":44},{"itemId":"VioletCort","itemType":"Seed","name":"Violet Cort Spore","coinPrice":520000,"stock":10},{"itemId":"WetPotion","itemType":"Tool","name":"Wet Potion","coinPrice":100000,"stock":0},{"itemId":"RainWardShard","itemType":"Tool","name":"Rain Ward Shard","coinPrice":500000,"stock":4},{"itemId":"WoodFrog","itemType":"Decor","name":"Wood Frog","coinPrice":95000,"stock":0},{"itemId":"StoneBirdbath","itemType":"Decor","name":"Stone Birdbath","coinPrice":10000000,"stock":0},{"itemId":"MarbleFountain","itemType":"Decor","name":"Marble Fountain","coinPrice":450000000,"stock":0}]},"dawn":{"open":false,"nextRestockAt":null,"items":[],"catalog":[]},"amber":{"open":false,"nextRestockAt":null,"items":[],"catalog":[]},"snow":{"open":false,"nextRestockAt":null,"items":[],"catalog":[]},"thunder":{"open":false,"nextRestockAt":null,"items":[],"catalog":[]},"apology":{"open":false,"nextRestockAt":null,"items":[],"catalog":[]},"spooky":{"open":false,"nextRestockAt":null,"items":[],"catalog":[]}}}
           END_FILE
-          python -m pip install -q discord.py==2.5.2 pyinstaller==6.16.0
+          python -m pip install -q discord.py==2.6.4 pyinstaller==6.16.0
           python test_bot.py
           python -m PyInstaller --onefile --name MoonleafAlerts --collect-all discord moonleaf.py
           cp moonleaf.py README.txt dist/
       - uses: actions/upload-artifact@v4
         with:
-          name: Moonleaf-Discord-v2.1-Windows
+          name: Moonleaf-Discord-v3-Windows
           path: dist/
           if-no-files-found: error
