@@ -221,7 +221,7 @@ jobs:
            }}.padding(6).background(.ultraThinMaterial,in:Capsule()).background(tile,in:Capsule()).shadow(radius:12)
            }.padding(.horizontal,14).padding(.bottom,6)
            }else{ProgressView("Opening Moonleaf…").frame(maxHeight:.infinity)}
-           }.fontDesign(.rounded).tint(lilac).preferredColorScheme(.dark)
+           }.font(.system(.body,design:.rounded)).tint(lilac).preferredColorScheme(.dark)
            .onChange(of:store.data?.connected){online in started=online==true ? Date():nil}
            .sheet(isPresented:$setup){if let d=store.data{VStack(alignment:.leading,spacing:18){Text("Room setup").font(.title.bold());roomForm(d);Spacer()}.padding(24).presentationDetents([.medium,.large]).presentationDragIndicator(.visible).background(ink)}}
            .alert(item:$store.order){i in Alert(title:Text("Buy 1 \(i.name)?"),message:Text("\(i.shop.capitalized) shop · \(i.price)\nUses game coins. Check the in-game price if unsure."),primaryButton:.default(Text("Buy 1")){store.send("confirm",i.key)},secondaryButton:.cancel())}
@@ -411,6 +411,19 @@ jobs:
           reset('Offline');purchase(fresh);assert.equal(count('send'),1);console.log('Stock, alert, and purchase tests passed')
           TEST
           node check.cjs
+          node - <<'VERIFY'
+          const vm=require('node:vm'),fs=require('node:fs'),assert=require('node:assert/strict')
+          const events=[]
+          const ctx={window:{webkit:{messageHandlers:{garden:{postMessage:x=>events.push(x)}}}},setTimeout:fn=>{fn();return 0}}
+          vm.runInNewContext(fs.readFileSync('Payload/Moonleaf.app/app.js','utf8'),ctx)
+          ctx.receive('init','{}')
+          const model=()=>JSON.parse(events.filter(x=>x.op==='model').at(-1).s)
+          assert.equal(model().connected,false)
+          ctx.receive('frame',JSON.stringify({type:'Welcome',selfPlayerId:'p',fullState:{data:{players:[{id:'p',discordUserId:'abc'}]},child:{data:{weather:'Snow',userSlots:[{userId:'p',data:{petSlots:[{petSpecies:'Fox',hunger:60,maxHunger:100}]}}],shops:{seed:{inventory:[{itemType:'Seed',species:'Carrot',initialStock:2}]}}}}}}))
+          assert.equal(model().pets[0].fed,60);assert.equal(model().weather,'Snow');assert.equal(model().items[0].canBuy,true)
+          ctx.receive('mark','seed|Seed|Carrot');assert.equal(model().items[0].marked,true)
+          ctx.receive('status','Offline');assert.equal(model().items[0].canBuy,false)
+          VERIFY
           python3 - <<'PY'
           import plistlib
           with open('Payload/Moonleaf.app/Info.plist','wb') as f:
