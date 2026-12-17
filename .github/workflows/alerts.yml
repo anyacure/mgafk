@@ -48,13 +48,22 @@ jobs:
           def matches(state, stock, now):
               return [k for k in state['watch'] if k in stock and stock[k][0] > now and stock[k][0] > state['sent'].get(k, 0)]
           
-          def describe(k, names, stock):
-              end, qty, price = stock[k]
-              coins = f' · {price:,} coins each' if isinstance(price, (float,int)) else ''
-              return f'**{names[k]}** × {qty}{coins} · refresh <t:{end}:R>'
+          def restock_reset(state, body, stock, now):
+              # Only a fresh, open shop listing can confirm a sellout.
+              changed = False
+              for k, previous in list(state['sent'].items()):
+                  info = body['shops'].get(k.split('/')[0])
+                  if k in stock or not info or not info.get('open') or not info.get('nextRestockAt'):
+                      continue
+                  end = int(datetime.fromisoformat(info['nextRestockAt'].replace('Z','+00:00')).timestamp())
+                  if end >= previous and end > now and isinstance(info.get('items'),list):
+                      del state['sent'][k]
+                      changed = True
+              return changed
           
           HELP = '''🌱 **Moonleaf • Magic Garden**
           Send these commands in this DM.
+          **test** — send a test notification
           **find apple** — search all known items
           **list seed** — list one shop, or use **list** for all
           **watch 2, 5** — select by permanent numbers from the list
@@ -64,7 +73,7 @@ jobs:
           **stock** — check the current shops
           **status** — check the feed
           **pause** / **resume** — control DMs
-          You get one alert per selected item per rotation, including current stock. Quantities reflect public stock before your purchases.'''
+          Each watched item gets a DM when in stock, on a new rotation or after a confirmed sellout. Quantities reflect public stock before your purchases.'''
           
           
           PURPLE = 0xA78BFA
@@ -77,16 +86,19 @@ jobs:
               e.set_footer(text='by huycute  •  Public stock before personal purchases')
               return e
           
-          def detail(app, k):
-              end, qty, price = app.stock[k]
-              cost = f'{price:,} coins each  ·  {qty*price:,} total' if isinstance(price,(int,float)) else 'Price unavailable'
-              return f'**{qty} available**  ·  {cost}\nRestocks <t:{int(end)}:R>  ·  <t:{int(end)}:t>'
+          def detail(app,k):
+              end,qty,price=app.stock[k]
+              cost = f'  ·  {price:,} coins each' if isinstance(price,(int,float)) else ''
+              return f'**×{qty}**{cost}  ·  <t:{int(end)}:R>'
           
-          def alert_card(app, batch):
-              e = card('🌱  Back in stock', 'Your watched items are available now.', MINT)
-              for k in batch:
-                  e.add_field(name=app.state['names'][k][:256], value=detail(app,k), inline=False)
-              e.timestamp = datetime.fromtimestamp(app.checked).astimezone()
+          def alert_card(app,k):
+              end,qty,price=app.stock[k]
+              shop=k.split('/')[0].title()
+              e=discord.Embed(color=MINT)
+              e.add_field(name='Shop', value=shop)
+              if isinstance(price,(int,float)): e.add_field(name='Each',value=f'{price:,} coins')
+              e.add_field(name='Next refresh',value=f'<t:{int(end)}:R>')
+              e.set_footer(text='Moonleaf  •  Public shop stock')
               return e
           
           class OpenMenu(discord.ui.View):
@@ -165,15 +177,16 @@ jobs:
                   shown = rows[self.page*PAGE:(self.page+1)*PAGE]
                   status = '⏸ Alerts paused' if s['paused'] else '🔔 Alerts on'
                   stamp = f'Updated <t:{int(app.checked)}:R>' if fresh else '⚠ Waiting for fresh stock'
-                  text = f'{status}  ·  **{len(watch)}** watched  ·  {stamp}\n'
-                  text += f'**{len(rows)}** results  ·  Page {self.page+1}/{pages}  ·  {self.shop.title() or "All shops"}'
-                  if self.query: text += '  ·  '+discord.utils.escape_markdown(self.query)
+                  text = f'{status}  ·  {len(watch)} watched  ·  {stamp}'
+                  if self.query: text += '\nSearch · '+discord.utils.escape_markdown(self.query)
                   if self.note: text += '\n✅ '+self.note
-                  if not shown: text += '\nTry **Catalog** or **Search** to find items to watch.'
-                  text += '\nUse the menus below to add or remove alerts. DM **menu** if controls expire.'
-                  e = card({'Stock':'🛒  In stock','Catalog':'📖  Item catalog','Watching':'⭐  Watchlist'}[self.mode],text,MINT if self.mode=='Stock' and fresh else PURPLE)
+                  if not shown: text += '\nTry **Catalog** or **Search** to add items.'
+                  title={'Stock':'In stock','Catalog':'Catalog','Watching':'Watchlist'}[self.mode]
+                  e = discord.Embed(title=title+'  /  '+(self.shop.title() or 'All shops'),description=text,color=MINT if self.mode=='Stock' and fresh else PURPLE)
+                  e.set_footer(text=f'Moonleaf  •  {len(rows)} items  •  {self.page+1}/{pages}')
                   for k in shown:
-                      e.add_field(name=('⭐ ' if k in watch else '')+str(list(names).index(k)+1)+' · '+names[k][:240],value=detail(app,k) if k in live else ('Unavailable or shop closed' if fresh else 'Stock unknown'),inline=False)
+                      label,shop=names[k].rsplit(' [',1)
+                      e.add_field(name=('⭐ ' if k in watch else '')+label[:170]+'  ·  '+shop[:-1].title()+'  #'+str(list(names).index(k)+1),value=detail(app,k) if k in live else ('Out of stock' if fresh else 'Checking stock'),inline=False)
                   for action in ['Stock','Catalog','Watching','Search']:
                       self.control(discord.ui.Button(label=action,row=0,style=discord.ButtonStyle.primary if action==self.mode else discord.ButtonStyle.secondary),action)
                   shops = ['']+sorted({k.split('/')[0] for k in names})[:24]
@@ -221,11 +234,13 @@ jobs:
                   if s['paused'] or time.time()-self.checked>90:
                       return
                   keys = matches(s,self.stock,time.time())
-                  for i in range(0,len(keys),8):
-                      batch = keys[i:i+8]
-                      await self.owner.send(embed=alert_card(self,batch),view=OpenMenu(self))
-                      for k in batch:
-                          s['sent'][k] = self.stock[k][0]
+                  for k in keys:
+                      end, qty, _ = self.stock[k]
+                      if end <= time.time(): continue
+                      name = s['names'][k].rsplit(' [',1)[0]
+                      text = f'🔔 {name} restocked! ×{qty} available'
+                      await self.owner.send(content=text, embed=alert_card(self,k), view=OpenMenu(self), silent=False)
+                      s['sent'][k] = end
                       self.save()
           
               async def poll(self):
@@ -239,12 +254,13 @@ jobs:
                                   if res.status==429:
                                       delay = max(delay, int(res.headers.get('Retry-After','60')))
                                   res.raise_for_status()
-                                  names, stock = parse(await res.json(), time.time())
+                                  body = await res.json()
+                                  names, stock = parse(body, time.time())
                               async with self.lock:
                                   if not self.checked:
                                       print('Shop feed connected.',len(names),'items.',flush=True)
                                   self.checked, self.stock = time.time(), stock
-                                  if any(self.state['names'].get(k)!=v for k,v in names.items()):
+                                  if restock_reset(self.state,body,stock,self.checked) or any(self.state['names'].get(k)!=v for k,v in names.items()):
                                       self.state['names'].update(names)
                                       self.save()
                                   await self.notify()
@@ -271,6 +287,8 @@ jobs:
                   keys = list(names)
                   def line(k):
                       return ('⭐ ' if k in watch else '') + str(keys.index(k)+1) + ' · ' + names[k]
+                  if cmd=='test':
+                      return await self.owner.send(content='🔔 Moonleaf test • Your restock DMs are working.',silent=False,view=OpenMenu(self))
                   if cmd in ('menu','start','dashboard','help','list','mine','find','stock'):
                       mode = {'list':'Catalog','mine':'Watching','find':'Catalog'}.get(cmd,'Stock')
                       return await self.owner.send(**Panel(self,mode,arg).render())
@@ -313,14 +331,14 @@ jobs:
                   input('Invalid bot token. Press Enter to exit.')
           END_FILE
           cat > README.txt <<'END_FILE'
-          Moonleaf Discord restock alerts by huycute • v2
+          Moonleaf Discord restock alerts by huycute • v2.1
           
           Updating? Stop the previous bot first and use the same bot token and Windows account to keep your watchlist.
           
           1. In https://discord.com/developers/applications create a personal application. Under Bot generate a bot token. Keep it secret. No privileged intents or admin permissions needed.
           2. Extract the archive and launch MoonleafAlerts.exe. Paste your BOT token into the hidden terminal prompt and press Enter. Never use your own Discord login token. The program does not save your bot token.
           3. Open the invite URL printed by the bot and add it to a server you manage. Allow DMs from server members. Right-click the bot in Discord and choose Message. Only the application owner can use it.
-          4. DM menu to open the interactive dashboard. Choose Catalog, filter by shop or use Search, then select items from Watch. Watching shows your saved items. Refresh redraws the latest snapshot. Controls expire after 30 minutes of inactivity. DM menu again to reopen. DM commands for text shortcuts. Try watch 1, 2 to pick two item numbers. Check mine, status or stock. Remove with unwatch 1 or pause all with pause. Send resume to restart.
+          4. DM test to verify notifications. DM menu to open the interactive dashboard. Choose Catalog, filter by shop or use Search, then select items from Watch. Watching shows your saved items. Refresh redraws the latest snapshot. Controls expire after 30 minutes of inactivity. DM menu again to reopen. DM commands for text shortcuts. Try watch 1, 2 to pick two item numbers. Check mine, status or stock. Remove with unwatch 1 or pause all with pause. Send resume to restart.
           5. Leave the window open and the computer awake. Ctrl+C stops the bot. The bot checks public shops every 30 seconds while running. A closed event shop may need to open once for its catalog to appear. Already available items trigger one immediate alert. Saved selections and last alerted rotations live under .moonleaf-alerts in your user home folder. The bot does not connect to your game account or run AFK.
           
           For a server use Python 3.12, install discord.py==2.5.2 and run python moonleaf.py with DISCORD_BOT_TOKEN supplied by your secret manager. Run only one instance.
@@ -349,7 +367,9 @@ jobs:
                   await app.command('watch Carrot Seed')
                   assert app.state['watch']==[key]
                   assert app.owner.send.await_count==2
-                  alert=str(app.owner.send.await_args.kwargs['embed'].to_dict())
+                  alert=app.owner.send.await_args.kwargs['content']
+                  assert app.owner.send.await_args.kwargs['silent'] is False
+                  assert 'restocked' in alert and len(app.owner.send.await_args.kwargs['embed'].fields)==3
                   assert 'Carrot' in alert and 'Aloe' not in alert
                   app.state=json.loads(app.path.read_text())
                   await app.notify()
@@ -386,6 +406,22 @@ jobs:
                   assert not app.state['watch']
                   await panel.act(interaction,'shop',['*'])
                   assert panel.shop==''
+                  await app.command('test')
+                  assert 'Moonleaf test' in app.owner.send.await_args.kwargs['content']
+                  app.state.update(paused=False,watch=[key],sent={})
+                  end=int(now)+500
+                  shop=dict(open=True,nextRestockAt=datetime.fromtimestamp(end).astimezone().isoformat(),items=[])
+                  app.stock={key:(end,2,10)}
+                  await app.notify()
+                  count=app.owner.send.await_count
+                  assert not restock_reset(app.state,{'shops':{}},{},now)
+                  await app.notify()
+                  assert app.owner.send.await_count==count
+                  assert restock_reset(app.state,{'shops':{'seed':shop}},{},now)
+                  await app.notify()
+                  assert app.owner.send.await_count==count+1
+                  await app.notify()
+                  assert app.owner.send.await_count==count+1
                   await app.close()
           asyncio.run(test())
           END_FILE
@@ -398,6 +434,6 @@ jobs:
           cp moonleaf.py README.txt dist/
       - uses: actions/upload-artifact@v4
         with:
-          name: Moonleaf-Discord-v2-Windows
+          name: Moonleaf-Discord-v2.1-Windows
           path: dist/
           if-no-files-found: error
