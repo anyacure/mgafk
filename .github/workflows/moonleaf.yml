@@ -18,6 +18,15 @@ jobs:
           import WebKit
           import UserNotifications
           
+          func heartbeat(_ raw:String)->String? {
+           guard raw.utf8.count<=30 else{return nil}
+           let s=raw.trimmingCharacters(in:.whitespacesAndNewlines)
+           let v=s.first=="\"" && s.last=="\"" ? String(s.dropFirst().dropLast()):s
+           if v=="ping" {return "pong"}
+           let parts=v.split(separator:":",omittingEmptySubsequences:false)
+           guard (2...3).contains(parts.count),parts[0]=="ping",parts.dropFirst().allSatisfy({(1...9).contains($0.utf8.count) && $0.utf8.allSatisfy{(48...57).contains($0)}}) else{return nil}
+           return "pong:"+String(parts[1])
+          }
           @main
           class App: UIResponder, UIApplicationDelegate, WKScriptMessageHandler, WKUIDelegate, UNUserNotificationCenterDelegate {
            var window:UIWindow?
@@ -28,7 +37,9 @@ jobs:
            var overlays=[WKWebView]()
            var sheet:UIView?
            var socket:URLSessionWebSocketTask?
-           var epoch=0, failures=0
+           var epoch=0, failures=0, attempt=0
+           var documentID="",welcomed=false
+           var opened=Date(),readyAt:Date?
            var last=Date()
            var room=""
            let origin="https://magicgarden.gg"
@@ -75,7 +86,15 @@ jobs:
             let s=a["s"] as? String ?? ""
             switch op {
             case "model":
-             do {store.data=try JSONDecoder().decode(Snapshot.self,from:Data(s.utf8))} catch {store.notify("Unable to read room data")}
+             do {
+              let data=try JSONDecoder().decode(Snapshot.self,from:Data(s.utf8))
+              store.data=data
+              if socket != nil && welcomed {
+               if data.guest {fail("Guest login. Sign in with Discord in More, then return to AFK.");return}
+               if data.connected && readyAt==nil {readyAt=Date()}
+               if !data.connected && readyAt != nil {readyAt=nil;opened=Date()}
+              }
+             } catch {store.notify("Unable to read room data")}
             case "banner":store.notify(s)
             case "review":store.order=store.data?.items.first{$0.key==s && $0.canBuy}
             case "init":
@@ -86,9 +105,9 @@ jobs:
             case "save": defaults.set(s,forKey:"moonleaf1")
             case "connect":
              guard s.range(of:"^[a-zA-Z0-9_-]{1,64}$",options:.regularExpression) != nil else{emit("status","Check room code");return}
-             stop();room=s;failures=0;connect()
+             stop();room=s;failures=0;attempt=0;documentID=UUID().uuidString.lowercased();connect()
             case "stop":stop()
-            case "reset": if !room.isEmpty {retry(epoch)}
+            case "reset": if !room.isEmpty {retry(epoch,"Room state out of sync")}
             case "awake": UIApplication.shared.isIdleTimerDisabled=(s=="on")
             case "login","play":stop();openSite(s)
             case "allow":notifications.requestAuthorization(options:[.alert,.sound]){ok,_ in DispatchQueue.main.async{self.emit("notice",ok ? "Notifications enabled" : "Use Settings to enable notifications")}}
@@ -120,19 +139,32 @@ jobs:
             overlays=[];browser=nil;sheet?.removeFromSuperview();sheet=nil;store.notify("Choose a room to start AFK")
            }
            func stop(){epoch+=1;room="";socket?.cancel(with:.goingAway,reason:nil);socket=nil;emit("status","Offline")}
-           func watch(){if socket != nil && Date().timeIntervalSince(last)>22 {retry(epoch)}}
+           func watch(){
+            guard socket != nil else{return}
+            if Date().timeIntervalSince(last)>22 {retry(epoch,"Room stopped responding");return}
+            if let since=readyAt {
+             if Date().timeIntervalSince(since)>45 {failures=0}
+            } else if Date().timeIntervalSince(opened)>35 {
+             fail(welcomed ? "No character slot after 35s. Check for a full room or another active session.":"Room did not send Welcome. Check the room code and sign in again.")
+            }
+           }
            func applicationDidBecomeActive(_ application:UIApplication){watch()}
-           func retry(_ id:Int){
+           func fail(_ reason:String){stop();emit("status",reason)}
+           func retry(_ id:Int,_ detail:String="Socket closed"){
             guard id==epoch,!room.isEmpty else{return}
             let code=socket?.closeCode.rawValue ?? 0
-            if code>=4000 || code==1008 || failures>=6 {stop();emit("status","Disconnected ("+String(code)+"). Check login and room.");return}
-            epoch+=1;socket?.cancel(with:.goingAway,reason:nil);socket=nil;failures+=1
-            let token=epoch;emit("status","Reconnecting…")
-            DispatchQueue.main.asyncAfter(deadline:.now()+Double(1<<min(failures,5))){if self.epoch==token {self.connect()}}
+            let http=(socket?.response as? HTTPURLResponse)?.statusCode ?? 0
+            if [401,403].contains(http) || code==4800 {fail("Sign in again with Discord. Session rejected (\(http>=400 ? http:code)).");return}
+            if [4250,4300].contains(code){fail("Another session took over. Close the game on other devices, then reconnect.");return}
+            let reason=http>=400 ? "Room HTTP \(http)":code==4400 ? "Heartbeat expired (4400)":code>0 ? "\(detail) · WS \(code)":detail
+            if (code>=4000 && code != 4400) || code==1008 || failures>=3 {fail(reason+". Stopped. Check the room and reconnect.");return}
+            epoch+=1;socket?.cancel(with:.goingAway,reason:nil);socket=nil;failures+=1;readyAt=nil
+            let token=epoch;emit("status","\(reason). Retrying \(failures)/3…")
+            DispatchQueue.main.asyncAfter(deadline:.now()+Double(1<<failures)){if self.epoch==token {self.connect()}}
            }
            func send(_ task:URLSessionWebSocketTask,_ s:String,_ id:Int){task.send(.string(s)){err in if err != nil {DispatchQueue.main.async{self.retry(id)}}}}
            func connect(){
-            epoch+=1;let id=epoch;emit("status","Connecting…")
+            epoch+=1;attempt+=1;welcomed=false;readyAt=nil;let id=epoch;emit("status","Connecting…")
             Task { @MainActor in
              let all:[HTTPCookie] = await withCheckedContinuation { continuation in WKWebsiteDataStore.default().httpCookieStore.getAllCookies { continuation.resume(returning:$0) } }
              guard id==epoch else{return}
@@ -148,23 +180,24 @@ jobs:
               guard id==epoch else{return}
               guard version.range(of:"^[a-zA-Z0-9._-]+$",options:.regularExpression) != nil else{throw URLError(.badServerResponse)}
               var url=URLComponents(string:"wss://magicgarden.gg/version/"+version+"/api/rooms/"+room+"/connect")!
-              let fields=["surface":"web","platform":"desktop","version":version,"capabilities":"fbo_mipmap_unsupported","locale":"en","clientDocumentId":UUID().uuidString.lowercased(),"clientNavigationType":"navigate","clientVisibilityState":"visible"]
-              url.queryItems=fields.map{URLQueryItem(name:$0.key,value:"\""+$0.value+"\"")}+[URLQueryItem(name:"clientConnectionAttempt",value:"1")]
+              let fields=["surface":"web","platform":"desktop","version":version,"capabilities":"fbo_mipmap_unsupported","locale":"en","clientDocumentId":documentID,"clientNavigationType":attempt==1 ? "navigate":"reload","clientVisibilityState":"visible"]
+              url.queryItems=fields.map{URLQueryItem(name:$0.key,value:"\""+$0.value+"\"")}+[URLQueryItem(name:"clientConnectionAttempt",value:String(attempt))]
               var req=URLRequest(url:url.url!);req.httpShouldHandleCookies=false;req.setValue(origin,forHTTPHeaderField:"Origin");req.setValue("mc_jwt="+cookie.value,forHTTPHeaderField:"Cookie")
-              let task=session.webSocketTask(with:req);task.maximumMessageSize=16000000;socket=task;last=Date();task.resume()
+              let task=session.webSocketTask(with:req);task.maximumMessageSize=16000000;socket=task;last=Date();opened=last;task.resume()
               try await task.send(.string(#"{"type":"SocketOpened"}"#))
               while id==epoch {
                let message=try await task.receive();guard id==epoch else{return};last=Date()
                var raw=""
                switch message {case .string(let s):raw=s;case .data(let d):raw=String(decoding:d,as:UTF8.self);@unknown default:continue}
-               if raw=="ping" || raw=="\"ping\"" {try await task.send(.string("pong"));continue}
-               if raw.contains("\"Welcome\""),let obj=try? JSONSerialization.jsonObject(with:Data(raw.utf8)) as? [String:Any],obj["type"] as? String == "Welcome" {
-                failures=0
+               if let reply=heartbeat(raw){try await task.send(.string(reply));continue}
+               guard raw.first(where:{!$0.isWhitespace})=="{" else{continue}
+               if !welcomed && raw.contains("\"Welcome\""),let obj=try? JSONSerialization.jsonObject(with:Data(raw.utf8)) as? [String:Any],obj["type"] as? String == "Welcome" {
+                welcomed=true
                 for action in ["VoteForGame","SetSelectedGame"] {send(task,"{\"scopePath\":[\"Room\"],\"type\":\""+action+"\",\"gameName\":\"Quinoa\"}",id)}
                }
                emit("frame",raw)
               }
-             }catch{retry(id)}
+             }catch{retry(id,"Network error "+String((error as NSError).code))}
             }
            }
           }
@@ -240,7 +273,7 @@ jobs:
            }.padding(19)
            }.clipShape(RoundedRectangle(cornerRadius:29))
            if d.connected {HStack{VStack(alignment:.leading){Text(d.guest ? "Guest session":"AFK time").font(.caption).foregroundStyle(.secondary);if let date=started {Text(date,style:.timer).monospacedDigit().bold()}};Spacer();Label(d.coins,systemImage:"circle.hexagongrid.fill").foregroundStyle(.yellow).font(.subheadline.bold());Button("Stop"){store.send("stop")}.buttonStyle(.bordered)}.plate()}
-           else {if d.status != "Offline"{Text(d.status).foregroundStyle(leaf).font(.subheadline)};cta(saved.isEmpty ? "Set up your session":"Connect to "+saved.uppercased(),"bolt.fill"){if saved.isEmpty{setup=true}else{store.send("join",saved)}}}
+           else {if d.status != "Offline"{Text(d.status).foregroundStyle(leaf).font(.subheadline)};if d.status.hasSuffix("…"){Button("Cancel connection"){store.send("stop")}}else{cta(saved.isEmpty ? "Set up your session":"Connect to "+saved.uppercased(),"bolt.fill"){if saved.isEmpty{setup=true}else{store.send("join",saved)}}}}
            toggle("Keep screen awake","awake",d.awake)
            if d.items.contains(where:{$0.marked && $0.live}){heading("Back in stock","All alerts",3);ForEach(d.items.filter{$0.marked && $0.live}.prefix(3)){i in item(i)}}
            heading("Your pets","See all",1)
@@ -256,7 +289,7 @@ jobs:
            let list=d.items.filter{page==3 ? $0.marked:((category=="All" || $0.shop==category) && (search.isEmpty || $0.name.localizedCaseInsensitiveContains(search)))}
            if list.isEmpty{Text(page==3 ? "Tap a star in Shop to follow an item.":d.connected ? "No matching items":"Connect to a room to load stock.").plate()};LazyVStack(spacing:9){ForEach(list){i in item(i)}}}
            @ViewBuilder func roomForm(_ d:Snapshot)->some View{Text("Sign in on Magic Garden, then tap Return to AFK. Enter a room code or generate one.").font(.subheadline).foregroundStyle(.secondary);Button("Sign in with Discord"){setup=false;store.send("login")}.buttonStyle(.bordered);HStack{TextField("Room code",text:$code).textInputAutocapitalization(.never).autocorrectionDisabled();Button("Generate"){code=String((0..<10).map{_ in "abcdefghijklmnopqrstuvwxyz".randomElement()!})}}.plate();cta("Start AFK","bolt.fill"){let value=code.trimmingCharacters(in:.whitespacesAndNewlines).lowercased();guard value.range(of:"^[a-z0-9_-]{1,64}$",options:.regularExpression) != nil else{return};saved=value;page=0;setup=false;store.send("join",value)}.disabled(code.range(of:"^[A-Za-z0-9_-]{1,64}$",options:.regularExpression)==nil)}
-           @ViewBuilder func settings(_ d:Snapshot)->some View{Text("Session").font(.largeTitle.bold());roomForm(d);toggle("Keep screen awake","awake",d.awake);toggle("Stock notifications","alerts",d.alerts);Button("Play in game"){store.send("play",saved)}.buttonStyle(.bordered);Text("Play pauses AFK. Room updates and alerts may stop when iOS suspends the app. Pet art and feeding data come from mg-api.ariedam.fr.").font(.footnote).foregroundStyle(.secondary);Text("Moonleaf AFK  •  1.0").bold().foregroundStyle(lilac)}
+           @ViewBuilder func settings(_ d:Snapshot)->some View{Text("Session").font(.largeTitle.bold());roomForm(d);toggle("Keep screen awake","awake",d.awake);toggle("Stock notifications","alerts",d.alerts);Button("Play in game"){store.send("play",saved)}.buttonStyle(.bordered);Text("Play pauses AFK. Room updates and alerts may stop when iOS suspends the app. Pet art and feeding data come from mg-api.ariedam.fr.").font(.footnote).foregroundStyle(.secondary);Text("Moonleaf AFK  •  1.1").bold().foregroundStyle(lilac)}
           }
           SWIFT
           cat > "$app/index.html" <<'HTML'
@@ -286,8 +319,9 @@ jobs:
            const game=full?.child?.data||{};players=Object.values(full?.data?.players||{}).filter(Boolean)
            const player=players.find(x=>x.id===me),db=player?.discordUserId||player?.databaseUserId
            guest=!!player&&!db&&!player?.discordId
-           mine=Object.values(game.userSlots||{}).find(x=>x&&((me&&[x.userId,x.playerId,x.data?.playerId].includes(me))||(db&&[x.databaseUserId,x.discordUserId,x.data?.databaseUserId,x.data?.userId].includes(db))))?.data
-           pets=(mine?.petSlots||[]).filter(Boolean);stock=[];let notices=[],dirty=false
+           mine=Object.values(game.userSlots||{}).find(x=>x&&((me&&[x.userId,x.playerId,x.data?.playerId].includes(me))||(db&&[x.databaseUserId,x.discordUserId,x.data?.databaseUserId,x.data?.discordUserId,x.data?.userId].includes(db))))?.data
+           connected=Boolean(player && mine && !guest);status=guest?'Guest session':connected?'Online':'Waiting for character slot…'
+           pets=(Array.isArray(mine?.petSlots)?mine.petSlots:[]).filter(Boolean);stock=[];let notices=[],dirty=false
            for(let [shop,store] of Object.entries(game.shops||{})){
             if(!valid(shop)||!Array.isArray(store?.inventory))continue
             let old=cycles[shop],secs=store.secondsUntilRestock
@@ -326,7 +360,7 @@ jobs:
           }
           function receive(kind,value){
            if(kind==='init'){Object.assign(prefs,JSON.parse(value));post('awake',prefs.awake?'on':'off')}
-           if(kind==='frame'){try{frame(JSON.parse(value))}catch(e){if(full){reset('Resyncing');post('reset')}}return}
+           if(kind==='frame'){if(typeof value!=='string'||!value.trimStart().startsWith('{'))return;try{frame(JSON.parse(value))}catch(e){if(full){reset('Resyncing');post('reset')}}return}
            if(kind==='status'){reset(value);return}
            if(kind==='catalog')catalog=value
            if(kind==='forecast')forecast=value
@@ -365,8 +399,9 @@ jobs:
            const game=full?.child?.data||{};players=Object.values(full?.data?.players||{}).filter(Boolean)
            const player=players.find(x=>x.id===me),db=player?.discordUserId||player?.databaseUserId
            guest=!!player&&!db&&!player?.discordId
-           mine=Object.values(game.userSlots||{}).find(x=>x&&((me&&[x.userId,x.playerId,x.data?.playerId].includes(me))||(db&&[x.databaseUserId,x.discordUserId,x.data?.databaseUserId,x.data?.userId].includes(db))))?.data
-           pets=(mine?.petSlots||[]).filter(Boolean);stock=[];let notices=[],dirty=false
+           mine=Object.values(game.userSlots||{}).find(x=>x&&((me&&[x.userId,x.playerId,x.data?.playerId].includes(me))||(db&&[x.databaseUserId,x.discordUserId,x.data?.databaseUserId,x.data?.discordUserId,x.data?.userId].includes(db))))?.data
+           connected=Boolean(player && mine && !guest);status=guest?'Guest session':connected?'Online':'Waiting for character slot…'
+           pets=(Array.isArray(mine?.petSlots)?mine.petSlots:[]).filter(Boolean);stock=[];let notices=[],dirty=false
            for(let [shop,store] of Object.entries(game.shops||{})){
             if(!valid(shop)||!Array.isArray(store?.inventory))continue
             let old=cycles[shop],secs=store.secondsUntilRestock
@@ -423,11 +458,32 @@ jobs:
           assert.equal(model().pets[0].fed,60);assert.equal(model().weather,'Snow');assert.equal(model().items[0].canBuy,true)
           ctx.receive('mark','seed|Seed|Carrot');assert.equal(model().items[0].marked,true)
           ctx.receive('status','Offline');assert.equal(model().items[0].canBuy,false)
+          for(const msg of ['ping:42','ping:43:15','pong','unrelated'])ctx.receive('frame',msg)
+          assert.equal(model().connected,true);assert.equal(events.filter(e=>e.op==='reset').length,0)
+          const slots=rows=>ctx.receive('frame',JSON.stringify({type:'RoomFrame',state:{patches:[{op:'replace',path:'/child/data/userSlots',value:rows}]}}))
+          slots([{userId:'other',data:{}}]);assert.equal(model().connected,false);assert.equal(model().items[0].canBuy,false)
+          slots([{userId:'p',data:{coinsCount:12}}]);assert.equal(model().connected,true);assert.equal(model().coins,'12')
+          slots([{data:{discordUserId:'abc',coinsCount:22}}]);assert.equal(model().coins,'22')
+          ctx.receive('frame',JSON.stringify({type:'Welcome',selfPlayerId:'g',fullState:{data:{players:[{id:'g'}]},child:{data:{userSlots:[{userId:'g',data:{}}]}}}}));assert.equal(model().guest,true);assert.equal(model().connected,false)
+          console.log('Room admission checks passed')
           VERIFY
+          sed -n '/^func heartbeat(/,/^}/p' Main.swift > HeartbeatTests.swift
+          cat >> HeartbeatTests.swift <<'HB'
+          import Foundation
+          precondition(heartbeat("ping")=="pong")
+          precondition(heartbeat("\"ping\"")=="pong")
+          precondition(heartbeat("ping:42:135")=="pong:42")
+          precondition(heartbeat("ping:1:2:3")==nil)
+          precondition(heartbeat("ping:abc")==nil)
+          precondition(heartbeat("{\"type\":\"RoomFrame\"}")==nil)
+          for n in 1...150 {precondition(heartbeat("ping:\(n)")=="pong:\(n)")}
+          print("Heartbeat checks passed")
+          HB
+          swift HeartbeatTests.swift
           python3 - <<'PY'
           import plistlib
           with open('Payload/Moonleaf.app/Info.plist','wb') as f:
-              plistlib.dump(dict(CFBundleIdentifier='com.anyacure.moonleafafk',CFBundleExecutable='Moonleaf',CFBundleName='Moonleaf',CFBundleDisplayName='Moonleaf AFK',CFBundlePackageType='APPL',CFBundleVersion='1',CFBundleShortVersionString='1.0',CFBundleInfoDictionaryVersion='6.0',MinimumOSVersion='16.0',LSRequiresIPhoneOS=True,UIDeviceFamily=[1,2],UILaunchScreen={},UISupportedInterfaceOrientations=['UIInterfaceOrientation'+x for x in ['Portrait','LandscapeLeft','LandscapeRight','PortraitUpsideDown']]),f)
+              plistlib.dump(dict(CFBundleIdentifier='com.anyacure.moonleafafk',CFBundleExecutable='Moonleaf',CFBundleName='Moonleaf',CFBundleDisplayName='Moonleaf AFK',CFBundlePackageType='APPL',CFBundleVersion='2',CFBundleShortVersionString='1.1',CFBundleInfoDictionaryVersion='6.0',MinimumOSVersion='16.0',LSRequiresIPhoneOS=True,UIDeviceFamily=[1,2],UILaunchScreen={},UISupportedInterfaceOrientations=['UIInterfaceOrientation'+x for x in ['Portrait','LandscapeLeft','LandscapeRight','PortraitUpsideDown']]),f)
           PY
           xcrun --sdk iphoneos swiftc -parse-as-library -swift-version 5 -target arm64-apple-ios16.0 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" -O Main.swift -o "$app/Moonleaf"
           python3 - <<'ICONS'
