@@ -25,6 +25,29 @@ jobs:
            var popups = [WKWebView]()
            var history = [String]()
            var awake = false
+           var lastMonitor = 1
+           var signingIn = false
+           weak var discordView: WKWebView?
+           let login = UIButton(type:.system)
+           @objc func signIn(){
+            if signingIn {finishLogin();return}
+            signingIn = true
+            login.setTitle("Done",for:.normal)
+            log.isHidden = true
+           }
+           func finishLogin(){
+            discordView = nil
+            tabs.selectedSegmentIndex = lastMonitor
+            selectTab()
+           }
+           func webView(_ view: WKWebView, didCommit navigation: WKNavigation!){
+            guard let host = view.url?.host?.lowercased() else{return}
+            if host == "discord.com" || host.hasSuffix(".discord.com") || host == "discordapp.com" {
+             discordView = view
+            } else if discordView === view && (host == "magicgarden.gg" || host.hasSuffix(".magicgarden.gg")) {
+             finishLogin()
+            }
+           }
            let home = URL(string:"https://magicgarden.gg/")!
            func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
             let w = UIWindow(frame: UIScreen.main.bounds)
@@ -45,10 +68,13 @@ jobs:
             log.font = .monospacedSystemFont(ofSize:14,weight:.regular)
             log.backgroundColor = view.backgroundColor
             log.textContainerInset = UIEdgeInsets(top:18,left:12,bottom:18,right:12)
-            tabs.selectedSegmentIndex = 0
+            tabs.selectedSegmentIndex = lastMonitor
+            login.setTitle("Sign in",for:.normal)
+            login.addTarget(self,action:#selector(signIn),for:.touchUpInside)
+            bar.addArrangedSubview(login)
             tabs.addTarget(self,action:#selector(selectTab),for:.valueChanged)
             bar.distribution = .fillEqually
-            for (title,action) in [("Back",#selector(back)),("Reload",#selector(refresh)),("Stay awake",#selector(toggle(_:)))] {
+            for (title,action) in [("Back",#selector(back)),("Reload",#selector(refresh)),("Awake",#selector(toggle(_:)))] {
              let b = UIButton(type:.system)
              b.setTitle(title,for:.normal)
              b.addTarget(self,action:action,for:.touchUpInside)
@@ -78,43 +104,52 @@ jobs:
            }
            @objc func selectTab(){
             let i = tabs.selectedSegmentIndex
+            signingIn = false
+            login.setTitle("Sign in",for:.normal)
             log.isHidden = i == 0
+            if i > 0 {
+             lastMonitor = i
+             if web.isFirstResponder || !popups.isEmpty { root.view.endEditing(true) }
+             root.view.bringSubviewToFront(log)
+            }
             guard i>0,let name = tabs.titleForSegment(at:i) else{return}
             let lines = history.filter{$0.hasPrefix(name+" · ")}
-            log.text = lines.isEmpty ? "Waiting for \(name.lowercased()) activity. Join a room in Play. Only supported live updates appear here." : lines.joined(separator:"\n\n")
+            log.text = lines.isEmpty ? "Waiting for \(name.lowercased()) activity. Tap Sign in to connect. Tap Done after joining a room if the login screen stays open. Only supported live updates appear here." : lines.joined(separator:"\n\n")
            }
            func userContentController(_ controller:WKUserContentController,didReceive message:WKScriptMessage){
             let host = message.frameInfo.securityOrigin.host
             guard host == "magicgarden.gg" || host.hasSuffix(".magicgarden.gg"), let s = message.body as? String else{return}
             history = Array((s.prefix(40000).components(separatedBy:"\n").reversed().map{String($0)} + history).prefix(600))
-            if log.contentOffset.y <= 1 { selectTab() }
+            if !signingIn && log.contentOffset.y <= 1 { selectTab() }
            }
            @objc func toggle(_ button:UIButton){
             awake.toggle()
             UIApplication.shared.isIdleTimerDisabled = awake
-            button.setTitle(awake ? "Awake ✓" : "Stay awake",for:.normal)
+            button.setTitle(awake ? "Awake ✓" : "Awake",for:.normal)
            }
            @objc func refresh(){
             history.removeAll()
-            tabs.selectedSegmentIndex = 0
             selectTab()
             if let p = popups.last {p.reload()} else {web.load(URLRequest(url:home))}
            }
            @objc func back(){
-            if let p = popups.popLast(){p.removeFromSuperview()}
-            else if tabs.selectedSegmentIndex != 0 {tabs.selectedSegmentIndex = 0;selectTab()}
-            else if web.canGoBack {web.goBack()}
+            if let p = popups.popLast(){p.removeFromSuperview();finishLogin()}
+            else if signingIn || tabs.selectedSegmentIndex == 0 {finishLogin()}
+            else if tabs.selectedSegmentIndex != 1 {tabs.selectedSegmentIndex = 1;selectTab()}
            }
            func webView(_ webView:WKWebView,createWebViewWith configuration:WKWebViewConfiguration,for navigationAction:WKNavigationAction,windowFeatures:WKWindowFeatures)->WKWebView?{
             let p = WKWebView(frame:.zero,configuration:configuration)
             p.uiDelegate = self
+            p.navigationDelegate = self
             popups.append(p)
             mount(p)
+            if !log.isHidden {root.view.bringSubviewToFront(log)}
             return p
            }
            func webViewDidClose(_ webView:WKWebView){
             popups.removeAll{$0 === webView}
             webView.removeFromSuperview()
+            if signingIn || discordView === webView {finishLogin()}
            }
            func webViewWebContentProcessDidTerminate(_ webView:WKWebView){webView.reload()}
           }
@@ -158,7 +193,7 @@ jobs:
           python3 - <<'PY'
           import plistlib
           with open('Payload/Garden.app/Info.plist','wb') as f:
-              plistlib.dump(dict(CFBundleIdentifier='com.huypham.gardenwatch',CFBundleExecutable='Garden',CFBundleName='Garden',CFBundleDisplayName='Garden Watch',CFBundlePackageType='APPL',CFBundleVersion='1',CFBundleShortVersionString='0.1',CFBundleInfoDictionaryVersion='6.0',MinimumOSVersion='16.0',LSRequiresIPhoneOS=True,UIDeviceFamily=[1,2],UILaunchScreen={},UISupportedInterfaceOrientations=['UIInterfaceOrientation'+x for x in ['Portrait','LandscapeLeft','LandscapeRight','PortraitUpsideDown']]),f)
+              plistlib.dump(dict(CFBundleIdentifier='com.huypham.gardenwatch',CFBundleExecutable='Garden',CFBundleName='Garden',CFBundleDisplayName='Garden Watch',CFBundlePackageType='APPL',CFBundleVersion='2',CFBundleShortVersionString='0.2',CFBundleInfoDictionaryVersion='6.0',MinimumOSVersion='16.0',LSRequiresIPhoneOS=True,UIDeviceFamily=[1,2],UILaunchScreen={},UISupportedInterfaceOrientations=['UIInterfaceOrientation'+x for x in ['Portrait','LandscapeLeft','LandscapeRight','PortraitUpsideDown']]),f)
           PY
           xcrun --sdk iphoneos swiftc -parse-as-library -swift-version 5 -target arm64-apple-ios16.0 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" -O Main.swift -o "$app/Garden"
           plutil -lint "$app/Info.plist"
