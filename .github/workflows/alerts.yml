@@ -713,6 +713,7 @@ jobs:
                   assert app.owner.send.await_count==count+1
                   await app.notify()
                   assert app.owner.send.await_count==count+1
+                  names=app.state['names']
                   original=list(names)
                   seed_catalog(names)
                   assert list(names)[:len(original)]==original
