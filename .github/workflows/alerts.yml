@@ -334,7 +334,8 @@ jobs:
               with tempfile.TemporaryDirectory() as folder:
                   app = Garden(intents=discord.Intents(dm_messages=True))
                   app.path = Path(folder)/'state.json'
-                  app.owner = AsyncMock()
+                  app.lock = asyncio.Lock()
+          app.owner = AsyncMock()
                   app.owner.id = 123
                   now = time.time()
                   body = json.loads(Path('fixture.json').read_text(encoding='utf8'))
