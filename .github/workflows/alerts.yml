@@ -66,6 +66,126 @@ jobs:
           **pause** / **resume** — control DMs
           You get one alert per selected item per rotation, including current stock. Quantities reflect public stock before your purchases.'''
           
+          
+          PURPLE = 0xA78BFA
+          MINT = 0x49D6A2
+          PAGE = 6
+          
+          def card(title, body, color=PURPLE):
+              e = discord.Embed(title=title, description=body, color=color)
+              e.set_author(name='Moonleaf  •  Magic Garden')
+              e.set_footer(text='by huycute  •  Public stock before personal purchases')
+              return e
+          
+          def detail(app, k):
+              end, qty, price = app.stock[k]
+              cost = f'{price:,} coins each  ·  {qty*price:,} total' if isinstance(price,(int,float)) else 'Price unavailable'
+              return f'**{qty} available**  ·  {cost}\nRestocks <t:{int(end)}:R>  ·  <t:{int(end)}:t>'
+          
+          def alert_card(app, batch):
+              e = card('🌱  Back in stock', 'Your watched items are available now.', MINT)
+              for k in batch:
+                  e.add_field(name=app.state['names'][k][:256], value=detail(app,k), inline=False)
+              e.timestamp = datetime.fromtimestamp(app.checked).astimezone()
+              return e
+          
+          class OpenMenu(discord.ui.View):
+              def __init__(self, app):
+                  super().__init__(timeout=None)
+                  self.app = app
+                  self.add_item(discord.ui.Button(label='Open game',url='https://magicgarden.gg/'))
+          
+              @discord.ui.button(label='Dashboard',emoji='🌿',style=discord.ButtonStyle.primary,custom_id='moonleaf:home:v2')
+              async def dashboard(self, interaction, button):
+                  if interaction.user.id != self.app.owner.id: return
+                  await interaction.response.send_message(**Panel(self.app).render())
+          
+          class Search(discord.ui.Modal, title='Search every shop'):
+              query = discord.ui.TextInput(label='Item or shop name',placeholder='Apple, egg, watering can…',max_length=60)
+              def __init__(self, panel):
+                  super().__init__()
+                  self.panel = panel
+              async def on_submit(self, interaction):
+                  await self.panel.act(interaction, 'query', [self.query.value])
+          
+          class Panel(discord.ui.View):
+              def __init__(self, app, mode='Stock', query=''):
+                  super().__init__(timeout=1800)
+                  self.app, self.mode, self.query = app, mode, query
+                  self.page, self.shop, self.note = 0, '', ''
+          
+              def control(self, widget, action):
+                  async def click(interaction):
+                      await self.act(interaction,action,interaction.data.get('values',[]))
+                  widget.callback = click
+                  self.add_item(widget)
+          
+              async def act(self, interaction, action, values):
+                  app = self.app
+                  if interaction.user.id != app.owner.id: return
+                  if action=='Search': return await interaction.response.send_modal(Search(self))
+                  await interaction.response.defer()
+                  async with app.lock:
+                      self.note = ''
+                      if action in ('Stock','Catalog','Watching','query'):
+                          self.mode = action if action!='query' else 'Catalog'
+                          self.query = values[0] if action=='query' else ''
+                          self.page, self.shop = 0, ''
+                      elif action=='shop':
+                          self.shop, self.page = ('' if values[0]=='*' else values[0]), 0
+                      elif action in ('Previous','Next'):
+                          self.page += 1 if action=='Next' else -1
+                      elif action in ('Pause','Resume'):
+                          app.state['paused'] = action=='Pause'
+                          app.save()
+                      elif action in ('Watch','Remove'):
+                          watch = app.state['watch']
+                          changes = []
+                          for k in values:
+                              if k not in app.state['names']: continue
+                              if action=='Watch' and k not in watch: watch.append(k)
+                              if action=='Remove' and k in watch: watch.remove(k)
+                              changes.append(app.state['names'][k])
+                          self.note = ('Watching ' if action=='Watch' else 'Removed ') + ', '.join(changes)[:280]
+                          app.save()
+                      await interaction.edit_original_response(**self.render())
+                      if action in ('Watch','Resume'): await app.notify()
+          
+              def render(self):
+                  self.clear_items()
+                  app = self.app
+                  s, now = app.state, time.time()
+                  names, watch = s['names'],s['watch']
+                  fresh = now-app.checked < 90
+                  live = {k for k,v in app.stock.items() if fresh and v[0]>now and k in names}
+                  rows = [k for k in names if (not self.shop or k.split('/')[0]==self.shop) and norm(self.query) in norm(names[k]) and (self.mode!='Stock' or k in live) and (self.mode!='Watching' or k in watch)]
+                  rows.sort(key=lambda k:(k not in live, k not in watch, names[k].lower()))
+                  pages = max(1,(len(rows)+PAGE-1)//PAGE)
+                  self.page = min(pages-1,max(0,self.page))
+                  shown = rows[self.page*PAGE:(self.page+1)*PAGE]
+                  status = '⏸ Alerts paused' if s['paused'] else '🔔 Alerts on'
+                  stamp = f'Updated <t:{int(app.checked)}:R>' if fresh else '⚠ Waiting for fresh stock'
+                  text = f'{status}  ·  **{len(watch)}** watched  ·  {stamp}\n'
+                  text += f'**{len(rows)}** results  ·  Page {self.page+1}/{pages}  ·  {self.shop.title() or "All shops"}'
+                  if self.query: text += '  ·  '+discord.utils.escape_markdown(self.query)
+                  if self.note: text += '\n✅ '+self.note
+                  if not shown: text += '\nTry **Catalog** or **Search** to find items to watch.'
+                  text += '\nUse the menus below to add or remove alerts. DM **menu** if controls expire.'
+                  e = card({'Stock':'🛒  In stock','Catalog':'📖  Item catalog','Watching':'⭐  Watchlist'}[self.mode],text,MINT if self.mode=='Stock' and fresh else PURPLE)
+                  for k in shown:
+                      e.add_field(name=('⭐ ' if k in watch else '')+str(list(names).index(k)+1)+' · '+names[k][:240],value=detail(app,k) if k in live else ('Unavailable or shop closed' if fresh else 'Stock unknown'),inline=False)
+                  for action in ['Stock','Catalog','Watching','Search']:
+                      self.control(discord.ui.Button(label=action,row=0,style=discord.ButtonStyle.primary if action==self.mode else discord.ButtonStyle.secondary),action)
+                  shops = ['']+sorted({k.split('/')[0] for k in names})[:24]
+                  options = [discord.SelectOption(label=x.title() or 'All shops',value=x or '*',default=x==self.shop) for x in shops]
+                  self.control(discord.ui.Select(row=1,placeholder='Filter shops',options=options),'shop')
+                  for row,action in [(2,'Watch'),(3,'Remove')]:
+                      options = [discord.SelectOption(label=names[k][:100],value=k) for k in shown if (k in watch)==(action=='Remove') and len(k)<=100]
+                      if options: self.control(discord.ui.Select(row=row,placeholder=action+' items on this page',max_values=len(options),options=options),action)
+                  for action,disabled in [('Previous',self.page==0),('Next',self.page+1==pages),('Refresh',False),('Resume' if s['paused'] else 'Pause',False)]:
+                      self.control(discord.ui.Button(label=action,disabled=disabled,row=4),action)
+                  return dict(embed=e,view=self)
+          
           class Garden(discord.Client):
               async def setup_hook(self):
                   self.owner = (await self.application_info()).owner
@@ -74,6 +194,7 @@ jobs:
                   self.state = json.loads(self.path.read_text(encoding='utf8')) if self.path.exists() else dict(watch=[],sent={},names={},paused=False)
                   self.stock, self.checked = {}, 0
                   self.lock = asyncio.Lock()
+                  self.add_view(OpenMenu(self))
                   self.worker = asyncio.create_task(self.poll())
           
               def save(self):
@@ -90,10 +211,10 @@ jobs:
                   page = ''
                   for line in lines:
                       if len(page)+len(line)>1850:
-                          await self.owner.send(page)
+                          await self.owner.send(embed=card("Garden updates",page),view=OpenMenu(self))
                           page = ''
                       page += line + '\n'
-                  await self.owner.send(page or 'No matches. Send help for commands.')
+                  await self.owner.send(embed=card('Garden updates',page or 'No matches. Try Search.'),view=OpenMenu(self))
           
               async def notify(self):
                   s = self.state
@@ -102,7 +223,7 @@ jobs:
                   keys = matches(s,self.stock,time.time())
                   for i in range(0,len(keys),8):
                       batch = keys[i:i+8]
-                      await self.send_lines(['🌱 **Magic Garden • In stock**'] + [describe(k,s['names'],self.stock) for k in batch] + ['<https://magicgarden.gg/>'])
+                      await self.owner.send(embed=alert_card(self,batch),view=OpenMenu(self))
                       for k in batch:
                           s['sent'][k] = self.stock[k][0]
                       self.save()
@@ -150,10 +271,11 @@ jobs:
                   keys = list(names)
                   def line(k):
                       return ('⭐ ' if k in watch else '') + str(keys.index(k)+1) + ' · ' + names[k]
-                  if cmd in ('list','find','mine'):
-                      rows = watch if cmd=='mine' else keys
-                      await self.send_lines([line(k) for k in rows if norm(arg) in norm(names[k])])
-                  elif cmd in ('watch','unwatch') and arg:
+                  if cmd in ('menu','start','dashboard','help','list','mine','find','stock'):
+                      mode = {'list':'Catalog','mine':'Watching','find':'Catalog'}.get(cmd,'Stock')
+                      return await self.owner.send(**Panel(self,mode,arg).render())
+                  if cmd=='commands': return await self.owner.send(embed=card('Commands',HELP),view=OpenMenu(self))
+                  if cmd in ('watch','unwatch') and arg:
                       out = []
                       for part in arg.split(',')[:100]:
                           q = norm(part.strip())
@@ -173,17 +295,14 @@ jobs:
                       self.save()
                       await self.send_lines(out)
                       await self.notify()
-                  elif cmd=='stock':
-                      if time.time()-self.checked>90: return await self.owner.send('No fresh stock yet. Try status.')
-                      await self.send_lines([describe(k,names,self.stock) for k in self.stock if self.stock[k][0]>time.time()])
                   elif cmd in ('status','pause','resume'):
                       if cmd!='status':
                           s['paused'] = cmd=='pause'
                           self.save()
                       stamp = f'<t:{int(self.checked)}:R>' if self.checked else 'waiting for first update'
-                      await self.owner.send(('Paused' if s['paused'] else 'Enabled') + f' · {len(watch)} selected · last check {stamp}')
+                      await self.owner.send(embed=card("Alert settings", ("Paused" if s["paused"] else "Enabled") + f" · {len(watch)} selected · last check {stamp}"),view=OpenMenu(self))
                       if cmd=='resume': await self.notify()
-                  else: await self.owner.send(HELP)
+                  else: await self.owner.send(**Panel(self).render())
           
           if __name__=='__main__':
               print('Moonleaf by huycute | Personal Magic Garden alerts')
@@ -194,12 +313,14 @@ jobs:
                   input('Invalid bot token. Press Enter to exit.')
           END_FILE
           cat > README.txt <<'END_FILE'
-          Moonleaf Discord restock alerts by huycute
+          Moonleaf Discord restock alerts by huycute • v2
+          
+          Updating? Stop the previous bot first and use the same bot token and Windows account to keep your watchlist.
           
           1. In https://discord.com/developers/applications create a personal application. Under Bot generate a bot token. Keep it secret. No privileged intents or admin permissions needed.
           2. Extract the archive and launch MoonleafAlerts.exe. Paste your BOT token into the hidden terminal prompt and press Enter. Never use your own Discord login token. The program does not save your bot token.
           3. Open the invite URL printed by the bot and add it to a server you manage. Allow DMs from server members. Right-click the bot in Discord and choose Message. Only the application owner can use it.
-          4. DM help, then find apple or list. Try watch 1, 2 to pick two item numbers. Check mine, status or stock. Remove with unwatch 1 or pause all with pause. Send resume to restart.
+          4. DM menu to open the interactive dashboard. Choose Catalog, filter by shop or use Search, then select items from Watch. Watching shows your saved items. Refresh redraws the latest snapshot. Controls expire after 30 minutes of inactivity. DM menu again to reopen. DM commands for text shortcuts. Try watch 1, 2 to pick two item numbers. Check mine, status or stock. Remove with unwatch 1 or pause all with pause. Send resume to restart.
           5. Leave the window open and the computer awake. Ctrl+C stops the bot. The bot checks public shops every 30 seconds while running. A closed event shop may need to open once for its catalog to appear. Already available items trigger one immediate alert. Saved selections and last alerted rotations live under .moonleaf-alerts in your user home folder. The bot does not connect to your game account or run AFK.
           
           For a server use Python 3.12, install discord.py==2.5.2 and run python moonleaf.py with DISCORD_BOT_TOKEN supplied by your secret manager. Run only one instance.
@@ -227,7 +348,7 @@ jobs:
                   await app.command('watch Carrot Seed')
                   assert app.state['watch']==[key]
                   assert app.owner.send.await_count==2
-                  alert=app.owner.send.await_args.args[0]
+                  alert=str(app.owner.send.await_args.kwargs['embed'].to_dict())
                   assert 'Carrot' in alert and 'Aloe' not in alert
                   app.state=json.loads(app.path.read_text())
                   await app.notify()
@@ -238,6 +359,32 @@ jobs:
                   await app.command('unwatch 1')
                   assert not app.state['watch']
                   assert not matches(dict(watch=[key],sent={}),app.stock,now+400)
+                  app.stock={key:(int(now)+600,5,8)}
+                  await app.command('menu')
+                  assert 'In stock' in app.owner.send.await_args.kwargs['embed'].title
+                  panel=Panel(app,'Catalog')
+                  msg=panel.render()
+                  assert len(msg['embed'].fields)==6 and len(panel.to_components())<=5
+                  assert OpenMenu(app).is_persistent()
+                  interaction=AsyncMock()
+                  interaction.user.id=123
+                  await panel.act(interaction,'Next',[])
+                  assert panel.page==1
+                  await panel.act(interaction,'query',['Carrot'])
+                  assert panel.page==0 and 'Carrot' in panel.render()['embed'].fields[0].name
+                  await panel.act(interaction,'Watch',[key])
+                  await panel.act(interaction,'Watching',[])
+                  assert len(panel.render()['embed'].fields)==1
+                  await panel.act(interaction,'Pause',[])
+                  assert app.state['paused']
+                  interaction.user.id=999
+                  await panel.act(interaction,'Remove',[key])
+                  assert app.state['watch']==[key]
+                  interaction.user.id=123
+                  await panel.act(interaction,'Remove',[key])
+                  assert not app.state['watch']
+                  await panel.act(interaction,'shop',['*'])
+                  assert panel.shop==''
                   await app.close()
           asyncio.run(test())
           END_FILE
@@ -250,6 +397,6 @@ jobs:
           cp moonleaf.py README.txt dist/
       - uses: actions/upload-artifact@v4
         with:
-          name: Moonleaf-Discord-Windows
+          name: Moonleaf-Discord-v2-Windows
           path: dist/
           if-no-files-found: error
