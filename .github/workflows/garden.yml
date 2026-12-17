@@ -162,7 +162,7 @@ jobs:
           PY
           xcrun --sdk iphoneos swiftc -parse-as-library -swift-version 5 -target arm64-apple-ios16.0 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" -O Main.swift -o "$app/Garden"
           plutil -lint "$app/Info.plist"
-          lipo -verify_arch arm64 "$app/Garden"
+          lipo "$app/Garden" -verify_arch arm64
           if codesign -d "$app/Garden" 2>/dev/null; then codesign --remove-signature "$app/Garden"; fi
           zip -qr Garden-unsigned.ipa Payload
           unzip -t Garden-unsigned.ipa
