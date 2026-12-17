@@ -1,0 +1,458 @@
+name: Moonleaf AFK iOS
+on: [push, workflow_dispatch]
+permissions: {contents: read}
+jobs:
+  build:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build unsigned device app
+        run: |
+          set -eu
+          app=Payload/Moonleaf.app
+          mkdir -p "$app"
+          cat > Main.swift <<'SWIFT'
+          import UIKit
+          import WebKit
+          import UserNotifications
+          
+          @main
+          class App: UIResponder, UIApplicationDelegate, WKScriptMessageHandler, WKUIDelegate, UNUserNotificationCenterDelegate {
+           var window:UIWindow?
+           let store=Store()
+           lazy var root=UIHostingController(rootView:Dashboard(store:store))
+           var panel:WKWebView!
+           var browser:WKWebView?
+           var overlays=[WKWebView]()
+           var sheet:UIView?
+           var socket:URLSessionWebSocketTask?
+           var epoch=0, failures=0
+           var last=Date()
+           var room=""
+           let origin="https://magicgarden.gg"
+           let defaults=UserDefaults.standard
+           let notifications=UNUserNotificationCenter.current()
+           let session=URLSession(configuration:.ephemeral)
+           func application(_ application:UIApplication,didFinishLaunchingWithOptions options:[UIApplication.LaunchOptionsKey:Any]?) -> Bool {
+            let w=UIWindow(frame:UIScreen.main.bounds);window=w;w.rootViewController=root
+            root.overrideUserInterfaceStyle = .dark
+            root.view.backgroundColor=UIColor(red:0.09,green:0.07,blue:0.11,alpha:1)
+            let c=WKWebViewConfiguration();c.userContentController.add(self,name:"garden")
+            panel=WKWebView(frame:.zero,configuration:c);panel.isOpaque=false;panel.scrollView.bounces=false
+            panel.frame=CGRect(x:0,y:0,width:1,height:1);panel.isHidden=true;root.view.addSubview(panel)
+            store.action={ [weak self] kind,value in
+             guard let self=self else{return}
+             switch kind {
+             case "login","play": self.stop();DispatchQueue.main.asyncAfter(deadline:.now()+0.45){self.openSite(value)}
+             case "stop": self.stop()
+             default:self.emit(kind,value)
+             }
+            }
+            let file=Bundle.main.url(forResource:"index",withExtension:"html")!
+            panel.loadFileURL(file,allowingReadAccessTo:file.deletingLastPathComponent())
+            notifications.delegate=self
+            w.makeKeyAndVisible()
+            Timer.scheduledTimer(withTimeInterval:5,repeats:true){[weak self] _ in self?.watch()}
+            return true
+           }
+           func mount(_ v:UIView,_ parent:UIView,_ top:CGFloat=0){
+            parent.addSubview(v);v.translatesAutoresizingMaskIntoConstraints=false
+            let g=parent.safeAreaLayoutGuide
+            NSLayoutConstraint.activate([v.topAnchor.constraint(equalTo:g.topAnchor,constant:top),v.bottomAnchor.constraint(equalTo:g.bottomAnchor),v.leadingAnchor.constraint(equalTo:g.leadingAnchor),v.trailingAnchor.constraint(equalTo:g.trailingAnchor)])
+           }
+           func emit(_ type:String,_ data:Any=""){
+            panel.callAsyncJavaScript("window.receive(kind,value)",arguments:["kind":type,"value":data],in:nil,in:.page,completionHandler:nil)
+           }
+           func fetch(_ url:String,_ key:String){
+            Task { @MainActor in
+             if let (d,r)=try? await session.data(from:URL(string:url)!), (r as? HTTPURLResponse)?.statusCode==200, let obj=try? JSONSerialization.jsonObject(with:d) as? [String:Any] {emit(key,obj)}
+            }
+           }
+           func userContentController(_ u:WKUserContentController,didReceive m:WKScriptMessage){
+            guard m.webView === panel,m.frameInfo.isMainFrame,panel.url?.isFileURL == true,let a=m.body as? [String:Any],let op=a["op"] as? String else{return}
+            let s=a["s"] as? String ?? ""
+            switch op {
+            case "model":
+             do {store.data=try JSONDecoder().decode(Snapshot.self,from:Data(s.utf8))} catch {store.notify("Unable to read room data")}
+            case "banner":store.notify(s)
+            case "review":store.order=store.data?.items.first{$0.key==s && $0.canBuy}
+            case "init":
+             emit("init",defaults.string(forKey:"moonleaf1") ?? "{}")
+             fetch("https://mg-api.ariedam.fr/data/pets","catalog")
+             forecast()
+             Timer.scheduledTimer(withTimeInterval:90,repeats:true){[weak self] _ in self?.forecast()}
+            case "save": defaults.set(s,forKey:"moonleaf1")
+            case "connect":
+             guard s.range(of:"^[a-zA-Z0-9_-]{1,64}$",options:.regularExpression) != nil else{emit("status","Check room code");return}
+             stop();room=s;failures=0;connect()
+            case "stop":stop()
+            case "reset": if !room.isEmpty {retry(epoch)}
+            case "awake": UIApplication.shared.isIdleTimerDisabled=(s=="on")
+            case "login","play":stop();openSite(s)
+            case "allow":notifications.requestAuthorization(options:[.alert,.sound]){ok,_ in DispatchQueue.main.async{self.emit("notice",ok ? "Notifications enabled" : "Use Settings to enable notifications")}}
+            case "notify":
+             let n=UNMutableNotificationContent();n.title="Back in stock";n.body=String(s.prefix(160));n.sound = .default
+             notifications.add(UNNotificationRequest(identifier:UUID().uuidString,content:n,trigger:nil))
+            case "send":
+             guard let task=socket,let data=s.data(using:.utf8),let o=try? JSONSerialization.jsonObject(with:data) as? [String:Any],o["type"] as? String == "QuinoaCommand",let cmd=o["command"] as? [String:Any],cmd["type"] as? String == "PurchaseShopItem" else{return}
+             send(task,s,epoch)
+            default:break
+            }
+           }
+           func forecast(){fetch(origin+"/platform/v1/shops","forecast")}
+           func userNotificationCenter(_ center:UNUserNotificationCenter,willPresent notification:UNNotification,withCompletionHandler done:@escaping (UNNotificationPresentationOptions)->Void){done([.banner,.sound])}
+           func openSite(_ code:String){
+            guard sheet==nil else{return}
+            let box=UIView();sheet=box;box.backgroundColor=root.view.backgroundColor;mount(box,root.view)
+            let done=UIButton(type:.system);done.frame=CGRect(x:8,y:0,width:160,height:44);done.setTitle("‹  Return to AFK",for:.normal);done.tintColor = .systemMint;done.addTarget(self,action:#selector(closeSite),for:.touchUpInside);box.addSubview(done)
+            let b=WKWebView();browser=b;b.uiDelegate=self;mount(b,box,44)
+            let path=code.range(of:"^[a-zA-Z0-9_-]{1,64}$",options:.regularExpression) != nil ? "/r/"+code : "/"
+            b.load(URLRequest(url:URL(string:origin+path)!))
+           }
+           func webView(_ webView:WKWebView,createWebViewWith configuration:WKWebViewConfiguration,for navigationAction:WKNavigationAction,windowFeatures:WKWindowFeatures)->WKWebView?{
+            guard let box=sheet else{return nil};let p=WKWebView(frame:.zero,configuration:configuration);p.uiDelegate=self;overlays.append(p);mount(p,box,44);return p
+           }
+           func webViewDidClose(_ webView:WKWebView){overlays.removeAll{$0 === webView};webView.removeFromSuperview()}
+           @objc func closeSite(){
+            for b in overlays+[browser].compactMap({$0}){b.stopLoading();b.loadHTMLString("",baseURL:nil);b.removeFromSuperview()}
+            overlays=[];browser=nil;sheet?.removeFromSuperview();sheet=nil;store.notify("Choose a room to start AFK")
+           }
+           func stop(){epoch+=1;room="";socket?.cancel(with:.goingAway,reason:nil);socket=nil;emit("status","Offline")}
+           func watch(){if socket != nil && Date().timeIntervalSince(last)>22 {retry(epoch)}}
+           func applicationDidBecomeActive(_ application:UIApplication){watch()}
+           func retry(_ id:Int){
+            guard id==epoch,!room.isEmpty else{return}
+            let code=socket?.closeCode.rawValue ?? 0
+            if code>=4000 || code==1008 || failures>=6 {stop();emit("status","Disconnected ("+String(code)+"). Check login and room.");return}
+            epoch+=1;socket?.cancel(with:.goingAway,reason:nil);socket=nil;failures+=1
+            let token=epoch;emit("status","Reconnecting…")
+            DispatchQueue.main.asyncAfter(deadline:.now()+Double(1<<min(failures,5))){if self.epoch==token {self.connect()}}
+           }
+           func send(_ task:URLSessionWebSocketTask,_ s:String,_ id:Int){task.send(.string(s)){err in if err != nil {DispatchQueue.main.async{self.retry(id)}}}}
+           func connect(){
+            epoch+=1;let id=epoch;emit("status","Connecting…")
+            Task { @MainActor in
+             let all:[HTTPCookie] = await withCheckedContinuation { continuation in WKWebsiteDataStore.default().httpCookieStore.getAllCookies { continuation.resume(returning:$0) } }
+             guard id==epoch else{return}
+             guard let cookie=all.first(where:{$0.name=="mc_jwt" && ["magicgarden.gg",".magicgarden.gg"].contains($0.domain)}) else{stop();emit("status","Sign in with Discord first");return}
+             do {
+              var version=""
+              if let (page,_)=try? await session.data(from:URL(string:origin+"/r/"+room)!),let html=String(data:page,encoding:.utf8),let match=html.range(of:"(?<=/version/)[a-zA-Z0-9._-]+(?=/assets/)",options:.regularExpression){version=String(html[match])}
+              if version.isEmpty {
+               let (d,_)=try await session.data(from:URL(string:origin+"/platform/v1/version")!)
+               let obj=try JSONSerialization.jsonObject(with:d) as? [String:Any]
+               if let v=obj?["version"] {version=String(describing:v)}
+              }
+              guard id==epoch else{return}
+              guard version.range(of:"^[a-zA-Z0-9._-]+$",options:.regularExpression) != nil else{throw URLError(.badServerResponse)}
+              var url=URLComponents(string:"wss://magicgarden.gg/version/"+version+"/api/rooms/"+room+"/connect")!
+              let fields=["surface":"web","platform":"desktop","version":version,"capabilities":"fbo_mipmap_unsupported","locale":"en","clientDocumentId":UUID().uuidString.lowercased(),"clientNavigationType":"navigate","clientVisibilityState":"visible"]
+              url.queryItems=fields.map{URLQueryItem(name:$0.key,value:"\""+$0.value+"\"")}+[URLQueryItem(name:"clientConnectionAttempt",value:"1")]
+              var req=URLRequest(url:url.url!);req.httpShouldHandleCookies=false;req.setValue(origin,forHTTPHeaderField:"Origin");req.setValue("mc_jwt="+cookie.value,forHTTPHeaderField:"Cookie")
+              let task=session.webSocketTask(with:req);task.maximumMessageSize=16000000;socket=task;last=Date();task.resume()
+              try await task.send(.string(#"{"type":"SocketOpened"}"#))
+              while id==epoch {
+               let message=try await task.receive();guard id==epoch else{return};last=Date()
+               var raw=""
+               switch message {case .string(let s):raw=s;case .data(let d):raw=String(decoding:d,as:UTF8.self);@unknown default:continue}
+               if raw=="ping" || raw=="\"ping\"" {try await task.send(.string("pong"));continue}
+               if raw.contains("\"Welcome\""),let obj=try? JSONSerialization.jsonObject(with:Data(raw.utf8)) as? [String:Any],obj["type"] as? String == "Welcome" {
+                failures=0
+                for action in ["VoteForGame","SetSelectedGame"] {send(task,"{\"scopePath\":[\"Room\"],\"type\":\""+action+"\",\"gameName\":\"Quinoa\"}",id)}
+               }
+               emit("frame",raw)
+              }
+             }catch{retry(id)}
+            }
+           }
+          }
+          import SwiftUI
+          struct Moment:Decodable {let name:String;let end:Double}
+          struct Pet:Decodable {let name,species,xp,skills:String;let fed:Int}
+          struct Stock:Decodable,Identifiable {let key,name,shop,price:String;let marked,canBuy:Bool;let end:Double;let n:Int;var id:String{key};var live:Bool{n>0 && (end==0 || end>Date().timeIntervalSince1970*1000)}}
+          struct Snapshot:Decodable {
+           let connected,guest,awake,alerts,busy:Bool
+           let status,room,coins,weather:String
+           let players:Int
+           let end:Double
+           let shops,events:[Moment]
+           let pets:[Pet]
+           let items:[Stock]
+          }
+          final class Store:ObservableObject {
+           @Published var data:Snapshot?
+           @Published var banner=""
+           @Published var order:Stock?
+           var action:(String,String)->Void={_,_ in}
+           func send(_ a:String,_ s:String=""){action(a,s)}
+           func notify(_ text:String){banner=text;DispatchQueue.main.asyncAfter(deadline:.now()+4){if self.banner==text{self.banner=""}}}
+          }
+          let lilac=Color(red:0.66,green:0.55,blue:1),ink=Color(red:0.085,green:0.068,blue:0.11),tile=Color(red:0.148,green:0.112,blue:0.21),leaf=Color(red:0.54,green:0.94,blue:0.72)
+          extension View {func plate(_ c:Color=tile)->some View{self.padding(15).background(c,in:RoundedRectangle(cornerRadius:23,style:.continuous))}}
+          struct Countdown:View {
+           let end:Double
+           var body:some View{TimelineView(.periodic(from:.now,by:1)){time in
+           let n=Int(max(0,end/1000-time.date.timeIntervalSince1970))
+           Text(end<=0 ? "—" : n==0 ? "Now" : n>=3600 ? "\(n/3600)h \(n/60%60)m" : String(format:"%d:%02d",n/60,n%60)).monospacedDigit()
+           }}
+          }
+          struct Dashboard:View {
+           @ObservedObject var store:Store
+           @State var page=0
+           @State var code=""
+           @State var search=""
+           @State var category="All"
+           @State var setup=false
+           @State var started:Date?
+           @AppStorage("savedRoom") var saved=""
+           let tabs=["Home","Pets","Shop","Alerts","More"]
+           let symbols=["house.fill","pawprint.fill","cart.fill","bell.fill","ellipsis"]
+           var body:some View {
+           ZStack(alignment:.bottom){ink.ignoresSafeArea()
+           if let d=store.data {
+           ScrollView {VStack(alignment:.leading,spacing:18){
+           if page==0 {home(d)} else if page==1 {petPage(d)} else if page==2 || page==3 {market(d)} else {settings(d)}
+           }.padding(.horizontal,20).padding(.top,16).padding(.bottom,112).frame(maxWidth:740)}.id(page).scrollDismissesKeyboard(.interactively)
+           VStack(spacing:10){if !store.banner.isEmpty{Text(store.banner).font(.subheadline.bold()).foregroundStyle(ink).plate(leaf)}
+           HStack(spacing:1){ForEach(0..<5,id:\.self){i in
+           Button{page=i;category="All";search=""}label:{HStack(spacing:6){Image(systemName:symbols[i]);if page==i{Text(tabs[i]).font(.subheadline.bold()).lineLimit(1)}}.foregroundStyle(page==i ? ink:Color.white.opacity(0.7)).frame(maxWidth:.infinity).frame(height:48).background(page==i ? lilac:Color.clear,in:Capsule())}.accessibilityLabel(tabs[i]).frame(minWidth:page==i ? 94:34)
+           }}.padding(6).background(.ultraThinMaterial,in:Capsule()).background(tile,in:Capsule()).shadow(radius:12)
+           }.padding(.horizontal,14).padding(.bottom,6)
+           }else{ProgressView("Opening Moonleaf…").frame(maxHeight:.infinity)}
+           }.fontDesign(.rounded).tint(lilac).preferredColorScheme(.dark)
+           .onChange(of:store.data?.connected){online in started=online==true ? Date():nil}
+           .sheet(isPresented:$setup){if let d=store.data{VStack(alignment:.leading,spacing:18){Text("Room setup").font(.title.bold());roomForm(d);Spacer()}.padding(24).presentationDetents([.medium,.large]).presentationDragIndicator(.visible).background(ink)}}
+           .alert(item:$store.order){i in Alert(title:Text("Buy 1 \(i.name)?"),message:Text("\(i.shop.capitalized) shop · \(i.price)\nUses game coins. Check the in-game price if unsure."),primaryButton:.default(Text("Buy 1")){store.send("confirm",i.key)},secondaryButton:.cancel())}
+           }
+           func heading(_ name:String,_ label:String,_ dest:Int)->some View{HStack{Text(name).font(.title3.bold());Spacer();Button(label){category="All";search="";page=dest}.font(.subheadline.bold())}}
+           func cta(_ title:String,_ symbol:String,_ action:@escaping ()->Void)->some View{Button(action:action){Label(title,systemImage:symbol).font(.headline).foregroundStyle(ink).frame(maxWidth:.infinity).padding(.vertical,15).background(lilac,in:Capsule())}}
+           func toggle(_ title:String,_ key:String,_ on:Bool)->some View{Toggle(title,isOn:Binding(get:{on},set:{store.send(key,$0 ? "on":"off")})).tint(lilac).font(.subheadline.weight(.semibold))}
+           @ViewBuilder func home(_ d:Snapshot)->some View{
+           Button{code=saved;setup=true}label:{HStack(spacing:12){Image(uiImage:UIImage(named:"sprout.png") ?? UIImage()).resizable().frame(width:49,height:49).clipShape(Circle());VStack(alignment:.leading,spacing:4){Text("Moonleaf AFK ⌄").font(.title3.bold());Text(d.connected ? "\(d.room.uppercased()) · \(d.players) online" : "Choose a room").font(.caption.bold()).foregroundStyle(.secondary).lineLimit(1)};Spacer();Text(d.guest ? "Guest":d.connected ? "● Online":"Offline").font(.caption.bold()).padding(10).foregroundStyle(d.connected ? leaf:lilac).background((d.connected ? leaf:lilac).opacity(0.13),in:Capsule())}}.buttonStyle(.plain)
+           ZStack(alignment:.bottomTrailing){
+           RoundedRectangle(cornerRadius:29).fill(LinearGradient(colors:[Color(red:0.25,green:0.19,blue:0.42),Color(red:0.16,green:0.11,blue:0.32)],startPoint:.topLeading,endPoint:.bottomTrailing))
+           Image(systemName:"mountain.2.fill").resizable().scaledToFit().frame(width:210).foregroundStyle(lilac.opacity(0.14)).offset(x:32,y:35)
+           VStack(alignment:.leading,spacing:10){HStack{Text("WEATHER NOW").tracking(1.6).font(.caption.bold()).opacity(0.72);Spacer();Image(systemName:"sparkles").foregroundStyle(lilac)}
+           HStack{VStack(alignment:.leading,spacing:6){Text(d.weather).font(.system(size:32,weight:.heavy,design:.rounded)).minimumScaleFactor(0.6).lineLimit(1);if d.end>0{HStack{Text("Ends in");Countdown(end:d.end)}.font(.subheadline.bold()).opacity(0.78)}};Spacer();Image(systemName:d.weather.lowercased().contains("rain") ? "cloud.rain.fill":d.weather.lowercased().contains("snow") ? "cloud.snow.fill":"cloud.moon.fill").symbolRenderingMode(.palette).foregroundStyle(lilac,Color.yellow).font(.system(size:52))}
+           if !d.events.isEmpty{ScrollView(.horizontal,showsIndicators:false){HStack{ForEach(d.events.indices,id:\.self){i in HStack{Text(d.events[i].name);Countdown(end:d.events[i].end).foregroundStyle(.secondary)}.font(.caption.bold()).padding(11).background(ink.opacity(0.8),in:Capsule())}}}}
+           }.padding(19)
+           }.clipShape(RoundedRectangle(cornerRadius:29))
+           if d.connected {HStack{VStack(alignment:.leading){Text(d.guest ? "Guest session":"AFK time").font(.caption).foregroundStyle(.secondary);if let date=started {Text(date,style:.timer).monospacedDigit().bold()}};Spacer();Label(d.coins,systemImage:"circle.hexagongrid.fill").foregroundStyle(.yellow).font(.subheadline.bold());Button("Stop"){store.send("stop")}.buttonStyle(.bordered)}.plate()}
+           else {if d.status != "Offline"{Text(d.status).foregroundStyle(leaf).font(.subheadline)};cta(saved.isEmpty ? "Set up your session":"Connect to "+saved.uppercased(),"bolt.fill"){if saved.isEmpty{setup=true}else{store.send("join",saved)}}}
+           toggle("Keep screen awake","awake",d.awake)
+           if d.items.contains(where:{$0.marked && $0.live}){heading("Back in stock","All alerts",3);ForEach(d.items.filter{$0.marked && $0.live}.prefix(3)){i in item(i)}}
+           heading("Your pets","See all",1)
+           HStack(spacing:9){ForEach(0..<3,id:\.self){idx in petCard(idx<d.pets.count ? d.pets[idx]:nil)}}
+           heading("Shop restocks","Open",2)
+           LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())],spacing:10){ForEach(d.shops.isEmpty ? [Moment(name:"seed",end:0),Moment(name:"egg",end:0),Moment(name:"tool",end:0),Moment(name:"decor",end:0)]:d.shops,id:\.name){s in Button{category=s.name;search="";page=2}label:{VStack(alignment:.leading,spacing:9){Label(s.name.capitalized,systemImage:s.name=="seed" ? "leaf.fill":s.name=="egg" ? "oval.portrait.fill":s.name=="tool" ? "hammer.fill":"lamp.table.fill").foregroundStyle(lilac);Countdown(end:s.end).font(.title2.bold())}.frame(maxWidth:.infinity,alignment:.leading).plate()}.buttonStyle(.plain)}}
+           }
+           func petCard(_ pet:Pet?)->some View{let n=pet?.fed ?? -1;let color=n<0 ? lilac:n<40 ? Color.orange:leaf
+           return VStack(spacing:10){ZStack{Circle().stroke(lilac.opacity(0.15),lineWidth:5);Circle().trim(from:0,to:CGFloat(max(0,n))/100).stroke(color,style:StrokeStyle(lineWidth:5,lineCap:.round)).rotationEffect(.degrees(-90));if let p=pet{AsyncImage(url:URL(string:"https://mg-api.ariedam.fr/assets/sprites/pets/"+p.species+".png")){image in image.resizable().interpolation(.none).scaledToFit()}placeholder:{Image(systemName:"pawprint.fill")}.frame(width:38,height:38)}else{Image(systemName:"pawprint").foregroundStyle(.secondary)}}.frame(width:60,height:60);Text(pet?.name ?? "Empty").lineLimit(1).font(.subheadline.bold());Text(n<0 ? "—":"\(n)% fed").font(.caption.bold()).foregroundStyle(color)}.frame(maxWidth:.infinity).padding(.vertical,17).background(tile,in:RoundedRectangle(cornerRadius:22))}
+           @ViewBuilder func petPage(_ d:Snapshot)->some View{Text("Active pets").font(.largeTitle.bold());if d.pets.isEmpty{Text("Connect to a room with equipped pets to see feeding levels and abilities.").plate()};ForEach(d.pets.indices,id:\.self){i in let p=d.pets[i];HStack{petCard(p).frame(width:110);VStack(alignment:.leading,spacing:8){Text(p.species).font(.headline);Text(p.xp+" XP").foregroundStyle(leaf);Text(p.skills).font(.footnote)};Spacer()}.plate()}}
+           func item(_ i:Stock)->some View{HStack{Button{store.send("mark",i.key)}label:{Image(systemName:i.marked ? "star.fill":"star").foregroundStyle(i.marked ? Color.yellow:lilac).frame(width:32,height:42)};VStack(alignment:.leading,spacing:5){Text(i.name).bold();Text(i.shop.capitalized+" · "+(i.live ? "\(i.n) left":"Unavailable")).font(.caption).foregroundStyle(i.live ? leaf:Color.secondary)};Spacer();if i.canBuy && i.live{Button("Buy 1"){store.send("review",i.key)}.buttonStyle(.borderedProminent).foregroundStyle(ink)}}.plate()}
+           @ViewBuilder func market(_ d:Snapshot)->some View{Text(page==3 ? "Watchlist":"Shop").font(.largeTitle.bold());if page==3{toggle("Notify on restock","alerts",d.alerts);Text("Keep Moonleaf open and unlocked for live alerts.").font(.footnote).foregroundStyle(.secondary)}else{TextField("Search items",text:$search).plate();ScrollView(.horizontal,showsIndicators:false){HStack{ForEach(["All"]+Array(Set(d.items.map(\.shop))).sorted(),id:\.self){c in Button(c.capitalized){category=c}.padding(10).foregroundStyle(category==c ? ink:lilac).background(category==c ? lilac:tile,in:Capsule())}}}}
+           let list=d.items.filter{page==3 ? $0.marked:((category=="All" || $0.shop==category) && (search.isEmpty || $0.name.localizedCaseInsensitiveContains(search)))}
+           if list.isEmpty{Text(page==3 ? "Tap a star in Shop to follow an item.":d.connected ? "No matching items":"Connect to a room to load stock.").plate()};LazyVStack(spacing:9){ForEach(list){i in item(i)}}}
+           @ViewBuilder func roomForm(_ d:Snapshot)->some View{Text("Sign in on Magic Garden, then tap Return to AFK. Enter a room code or generate one.").font(.subheadline).foregroundStyle(.secondary);Button("Sign in with Discord"){setup=false;store.send("login")}.buttonStyle(.bordered);HStack{TextField("Room code",text:$code).textInputAutocapitalization(.never).autocorrectionDisabled();Button("Generate"){code=String((0..<10).map{_ in "abcdefghijklmnopqrstuvwxyz".randomElement()!})}}.plate();cta("Start AFK","bolt.fill"){let value=code.trimmingCharacters(in:.whitespacesAndNewlines).lowercased();guard value.range(of:"^[a-z0-9_-]{1,64}$",options:.regularExpression) != nil else{return};saved=value;page=0;setup=false;store.send("join",value)}.disabled(code.range(of:"^[A-Za-z0-9_-]{1,64}$",options:.regularExpression)==nil)}
+           @ViewBuilder func settings(_ d:Snapshot)->some View{Text("Session").font(.largeTitle.bold());roomForm(d);toggle("Keep screen awake","awake",d.awake);toggle("Stock notifications","alerts",d.alerts);Button("Play in game"){store.send("play",saved)}.buttonStyle(.bordered);Text("Play pauses AFK. Room updates and alerts may stop when iOS suspends the app. Pet art and feeding data come from mg-api.ariedam.fr.").font(.footnote).foregroundStyle(.secondary);Text("Moonleaf AFK  •  1.0").bold().foregroundStyle(lilac)}
+          }
+          SWIFT
+          cat > "$app/index.html" <<'HTML'
+          <!doctype html><meta charset=utf-8><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'"><script src="app.js"></script>
+          HTML
+          cat > "$app/app.js" <<'APPJS'
+          const fields={Seed:'species',Tool:'toolId',Egg:'eggId',Decor:'decorId'}
+          let full,me,seq=1,status='Offline',prefs={room:'',marks:[],seen:{},alerts:false,awake:false},forecast={},catalog={},stock=[],pets=[],players=[],mine,cycles={},pending=null,previous={},connected=false,guest=false
+          const clean=s=>String(s??'').replace(/([a-z])([A-Z])/g,'$1 $2').replace(/_/g,' '),valid=s=>typeof s==='string'&&/^[\w .'-]{1,90}$/.test(s)
+          function patch(p){
+           if(p.path===''){full=p.value;return}
+           let path=p.path.split('/').slice(1).map(x=>x.replace(/~1/g,'/').replace(/~0/g,'~'))
+           if(path.some(k=>['__proto__','constructor','prototype'].includes(k)))throw Error()
+           let k=path.pop(),a=path.reduce((v,key)=>v[key],full)
+           if(Array.isArray(a)&&p.op==='add')a.splice(k==='-'?a.length:Number(k),0,p.value)
+           else if(p.op==='remove'){if(Array.isArray(a))a.splice(Number(k),1);else delete a[k]}
+           else if(p.op==='replace'||p.op==='add')a[k]=p.value
+           else throw Error()
+          }
+          function reset(reason){full=null;connected=false;guest=false;status=reason;stock=[];mine=null;pets=[];players=[];pending=null;cycles={};render()}
+          function frame(m){
+           if(m.type==='QuinoaCommandResult'){
+            if(pending&&m.requestId===pending.id){if(m.ok===false){pending=null;toast('Purchase rejected · '+String(m.code||'Check balance or inventory'))}else toast('Request received · checking stock');render()}return
+           }
+           if(m.type==='Welcome'){full=m.fullState;me=m.selfPlayerId;seq=Number(m.executedCommandSequence||0)+1;connected=true;status='Online';cycles={}}
+           else {if(!full)return;const list=m.state?.patches||m.patches;if(!Array.isArray(list)||!list.length)return;for(let p of list)patch(p)}
+           const game=full?.child?.data||{};players=Object.values(full?.data?.players||{}).filter(Boolean)
+           const player=players.find(x=>x.id===me),db=player?.discordUserId||player?.databaseUserId
+           guest=!!player&&!db&&!player?.discordId
+           mine=Object.values(game.userSlots||{}).find(x=>x&&((me&&[x.userId,x.playerId,x.data?.playerId].includes(me))||(db&&[x.databaseUserId,x.discordUserId,x.data?.databaseUserId,x.data?.userId].includes(db))))?.data
+           pets=(mine?.petSlots||[]).filter(Boolean);stock=[];let notices=[],dirty=false
+           for(let [shop,store] of Object.entries(game.shops||{})){
+            if(!valid(shop)||!Array.isArray(store?.inventory))continue
+            let old=cycles[shop],secs=store.secondsUntilRestock
+            const end=Number(store.deadlineMs)||(secs!=null?(old?.secs===secs?old.end:Date.now()+secs*1000):0)
+            cycles[shop]={end,secs};const cycle=String(store.restockId??store.startedAtMs??store.deadlineMs??'')
+            const entry=mine?.shopPurchases?.[shop],counts=entry&&(!store.restockId||entry.restockId===store.restockId)?entry.purchases:{}
+            for(let row of store.inventory){
+             const type=row?.itemType,field=fields[type],id=row?.[field];if(!valid(id)||!field)continue
+             const key=[shop,type,id].join('|'),n=Math.max(0,Number(row.initialStock||0)-Number(counts?.[id]||0)),price=Number(row.coinPrice??row.priceCoins??row.price)
+             const item={shop,type,id,key,n,cycle,end,price};stock.push(item)
+             if(!prefs.seen[key]){prefs.seen[key]=true;dirty=true}
+             if(pending?.key===key&&pending.cycle===cycle&&n<pending.n){toast(clean(id)+' · stock updated to '+n);pending=null}
+             if(prefs.alerts&&prefs.marks.includes(key)&&available(item)&&(!previous[key]||previous[key]!==('live'+cycle))) notices.push(clean(id)+' × '+n)
+            }
+           }
+           if(mine){previous=Object.fromEntries(stock.map(i=>[i.key,available(i)?'live'+i.cycle:'']));if(notices.length){let s=notices.join(', ');toast('In stock · '+s);post('notify',s)}}
+           if(dirty)save();schedule()
+          }
+          function available(i){return !!(connected&&mine&&i&&i.n>0&&(!i.end||i.end>Date.now()))}
+          function purchase(snapshot){
+           const i=stock.find(x=>x.key===snapshot.key)
+           if(pending||guest||!available(i)||snapshot.cycle!==i.cycle||snapshot.me!==me||snapshot.session!==full||!Object.is(i.price,snapshot.price)){toast('Stock or session changed. Review the shop.');return}
+           const id=globalThis.crypto?.randomUUID?.()||'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g,k=>{const v=crypto.getRandomValues(new Uint8Array(1))[0]%16;return(k==='x'?v:(v&3)|8).toString(16)});pending={...i,id};const command={type:'PurchaseShopItem',shop:i.shop,viewMode:'list',item:{itemType:i.type,[fields[i.type]]:i.id}}
+           post('send',JSON.stringify({scopePath:['Room','Quinoa'],type:'QuinoaCommand',requestId:id,commandSequence:seq++,command}))
+           toast('Sent once · waiting for the server');render();setTimeout(()=>{if(pending?.id===id){pending=null;toast('Unconfirmed · check inventory before retrying');render()}},8500)
+          }
+          function allItems(){let by=new Map(stock.map(i=>[i.key,i]));for(let key of Object.keys(prefs.seen)){let [shop,type,id]=key.split('|');if(!by.has(key))by.set(key,{key,shop,type,id,n:0})}return [...by.values()].sort((a,b)=>Number(available(b))-Number(available(a))||a.id.localeCompare(b.id))}
+          
+          const post=(op,s='')=>window.webkit.messageHandlers.garden.postMessage({op,s}),save=()=>post('save',JSON.stringify(prefs)),toast=s=>post('banner',s)
+          let timer=null,selected=null,lastJSON=''
+          function schedule(){if(!timer)timer=setTimeout(()=>{timer=null;render()},350)}
+          function render(){
+           let w=forecast.weather||{},future=(w.upcoming||[]).filter(x=>Date.parse(x.startsAt)>Date.now()).sort((a,b)=>Date.parse(a.startsAt)-Date.parse(b.startsAt)),now=w.current&&Date.parse(w.current.endsAt)>Date.now()?w.current:null
+           let data={connected,guest,status,room:prefs.room,alerts:prefs.alerts,awake:prefs.awake,players:players.length,coins:mine?String(Math.floor(mine.coinsCount||0)):'—',weather:clean(full?.child?.data?.weather||now?.name||now?.weatherId||(forecast.weather||full?.child?.data?'Clear Skies':'No forecast')).replace(/^Sunny$/,'Clear Skies'),end:Date.parse(now?.endsAt||future[0]?.startsAt)||0,events:future.slice(0,4).map(x=>({name:clean(x.name||x.weatherId),end:Date.parse(x.startsAt)})),shops:Object.entries(cycles).map(([name,c])=>({name,end:c.end||0})),pets:pets.map(p=>{let cap=catalog[p.petSpecies]?.coinsToFullyReplenishHunger||p.maxHunger;return {name:String(p.name||clean(p.petSpecies)),species:String(p.petSpecies||'Pet'),fed:cap&&p.hunger!=null?Math.min(100,Math.max(0,Math.round(p.hunger*100/cap))):-1,xp:String(Math.floor(p.xp||0)),skills:(Array.isArray(p.abilities)?p.abilities:[]).map(a=>clean(a?.abilityId||a?.id||a?.type||a)).join(' · ')}}),items:allItems().map(i=>({key:i.key,name:clean(i.id),shop:i.shop,n:available(i)?i.n:0,end:i.end||0,marked:prefs.marks.includes(i.key),price:Number.isFinite(i.price)?i.price+' coins':'Price set by game',canBuy:available(i)&&!guest&&!pending})),busy:!!pending}
+           let json=JSON.stringify(data);if(json!==lastJSON){lastJSON=json;post('model',json)}
+          }
+          function receive(kind,value){
+           if(kind==='init'){Object.assign(prefs,JSON.parse(value));post('awake',prefs.awake?'on':'off')}
+           if(kind==='frame'){try{frame(JSON.parse(value))}catch(e){if(full){reset('Resyncing');post('reset')}}return}
+           if(kind==='status'){reset(value);return}
+           if(kind==='catalog')catalog=value
+           if(kind==='forecast')forecast=value
+           if(kind==='notice')toast(value)
+           if(kind==='join'){prefs.room=value;save();post('connect',value)}
+           if(kind==='mark'){let i=prefs.marks.indexOf(value);if(i<0){prefs.marks.push(value);if(!prefs.alerts){prefs.alerts=true;post('allow')}}else prefs.marks.splice(i,1);save()}
+           if(kind==='alerts'||kind==='awake'){prefs[kind]=value==='on';save();if(kind==='alerts'&&prefs.alerts)post('allow');if(kind==='awake')post('awake',value)}
+           if(kind==='review'){let item=stock.find(i=>i.key===value);if(!available(item)||guest||pending){toast('Stock unavailable');return}selected={...item,session:full,me};post('review',value)}
+           if(kind==='confirm'&&selected&&selected.key===value){purchase(selected);selected=null}
+           render()
+          }
+          post('init')
+          APPJS
+          node --check "$app/app.js"
+          cat > check.cjs <<'TEST'
+          const fields={Seed:'species',Tool:'toolId',Egg:'eggId',Decor:'decorId'}
+          let full,me,seq=1,status='Offline',prefs={room:'',marks:[],seen:{},alerts:false,awake:false},forecast={},catalog={},stock=[],pets=[],players=[],mine,cycles={},pending=null,previous={},connected=false,guest=false
+          const clean=s=>String(s??'').replace(/([a-z])([A-Z])/g,'$1 $2').replace(/_/g,' '),valid=s=>typeof s==='string'&&/^[\w .'-]{1,90}$/.test(s)
+          function patch(p){
+           if(p.path===''){full=p.value;return}
+           let path=p.path.split('/').slice(1).map(x=>x.replace(/~1/g,'/').replace(/~0/g,'~'))
+           if(path.some(k=>['__proto__','constructor','prototype'].includes(k)))throw Error()
+           let k=path.pop(),a=path.reduce((v,key)=>v[key],full)
+           if(Array.isArray(a)&&p.op==='add')a.splice(k==='-'?a.length:Number(k),0,p.value)
+           else if(p.op==='remove'){if(Array.isArray(a))a.splice(Number(k),1);else delete a[k]}
+           else if(p.op==='replace'||p.op==='add')a[k]=p.value
+           else throw Error()
+          }
+          function reset(reason){full=null;connected=false;guest=false;status=reason;stock=[];mine=null;pets=[];players=[];pending=null;cycles={};render()}
+          function frame(m){
+           if(m.type==='QuinoaCommandResult'){
+            if(pending&&m.requestId===pending.id){if(m.ok===false){pending=null;toast('Purchase rejected · '+String(m.code||'Check balance or inventory'))}else toast('Request received · checking stock');render()}return
+           }
+           if(m.type==='Welcome'){full=m.fullState;me=m.selfPlayerId;seq=Number(m.executedCommandSequence||0)+1;connected=true;status='Online';cycles={}}
+           else {if(!full)return;const list=m.state?.patches||m.patches;if(!Array.isArray(list)||!list.length)return;for(let p of list)patch(p)}
+           const game=full?.child?.data||{};players=Object.values(full?.data?.players||{}).filter(Boolean)
+           const player=players.find(x=>x.id===me),db=player?.discordUserId||player?.databaseUserId
+           guest=!!player&&!db&&!player?.discordId
+           mine=Object.values(game.userSlots||{}).find(x=>x&&((me&&[x.userId,x.playerId,x.data?.playerId].includes(me))||(db&&[x.databaseUserId,x.discordUserId,x.data?.databaseUserId,x.data?.userId].includes(db))))?.data
+           pets=(mine?.petSlots||[]).filter(Boolean);stock=[];let notices=[],dirty=false
+           for(let [shop,store] of Object.entries(game.shops||{})){
+            if(!valid(shop)||!Array.isArray(store?.inventory))continue
+            let old=cycles[shop],secs=store.secondsUntilRestock
+            const end=Number(store.deadlineMs)||(secs!=null?(old?.secs===secs?old.end:Date.now()+secs*1000):0)
+            cycles[shop]={end,secs};const cycle=String(store.restockId??store.startedAtMs??store.deadlineMs??'')
+            const entry=mine?.shopPurchases?.[shop],counts=entry&&(!store.restockId||entry.restockId===store.restockId)?entry.purchases:{}
+            for(let row of store.inventory){
+             const type=row?.itemType,field=fields[type],id=row?.[field];if(!valid(id)||!field)continue
+             const key=[shop,type,id].join('|'),n=Math.max(0,Number(row.initialStock||0)-Number(counts?.[id]||0)),price=Number(row.coinPrice??row.priceCoins??row.price)
+             const item={shop,type,id,key,n,cycle,end,price};stock.push(item)
+             if(!prefs.seen[key]){prefs.seen[key]=true;dirty=true}
+             if(pending?.key===key&&pending.cycle===cycle&&n<pending.n){toast(clean(id)+' · stock updated to '+n);pending=null}
+             if(prefs.alerts&&prefs.marks.includes(key)&&available(item)&&(!previous[key]||previous[key]!==('live'+cycle))) notices.push(clean(id)+' × '+n)
+            }
+           }
+           if(mine){previous=Object.fromEntries(stock.map(i=>[i.key,available(i)?'live'+i.cycle:'']));if(notices.length){let s=notices.join(', ');toast('In stock · '+s);post('notify',s)}}
+           if(dirty)save();schedule()
+          }
+          function available(i){return !!(connected&&mine&&i&&i.n>0&&(!i.end||i.end>Date.now()))}
+          function purchase(snapshot){
+           const i=stock.find(x=>x.key===snapshot.key)
+           if(pending||guest||!available(i)||snapshot.cycle!==i.cycle||snapshot.me!==me||snapshot.session!==full||!Object.is(i.price,snapshot.price)){toast('Stock or session changed. Review the shop.');return}
+           const id=globalThis.crypto?.randomUUID?.()||'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g,k=>{const v=crypto.getRandomValues(new Uint8Array(1))[0]%16;return(k==='x'?v:(v&3)|8).toString(16)});pending={...i,id};const command={type:'PurchaseShopItem',shop:i.shop,viewMode:'list',item:{itemType:i.type,[fields[i.type]]:i.id}}
+           post('send',JSON.stringify({scopePath:['Room','Quinoa'],type:'QuinoaCommand',requestId:id,commandSequence:seq++,command}))
+           toast('Sent once · waiting for the server');render();setTimeout(()=>{if(pending?.id===id){pending=null;toast('Unconfirmed · check inventory before retrying');render()}},8500)
+          }
+          const assert=require('node:assert/strict'), calls=[]
+          function post(op,s){calls.push([op,s])}
+          function render(){} function schedule(){} function toast(){} function save(){} function setTimeout(){}
+          const key='seed|Seed|Carrot';prefs.marks=[key];prefs.alerts=true
+          const user={userId:'a',data:{shopPurchases:{seed:{restockId:'old',purchases:{Carrot:8}}}}},shop={restockId:'now',inventory:[{itemType:'Seed',species:'Carrot',initialStock:0}]}
+          frame({type:'Welcome',executedCommandSequence:4,selfPlayerId:'a',fullState:{data:{players:[{id:'a',discordUserId:'db'}]},child:{data:{userSlots:[user],shops:{seed:shop}}}}})
+          const change=(path,value)=>frame({type:'RoomFrame',state:{patches:[{op:'replace',path:'/child/data/shops/seed/'+path,value}]}})
+          const count=op=>calls.filter(x=>x[0]===op).length
+          const snap=()=>({...stock[0],session:full,me})
+          assert.equal(count('notify'),0);change('inventory/0/initialStock',3);change('inventory/0/initialStock',3);assert.equal(count('notify'),1);assert.equal(stock[0].n,3)
+          const old=snap();change('restockId','next');purchase(old);assert.equal(count('send'),0);assert.equal(count('notify'),2)
+          user.data.shopPurchases.seed={restockId:'next',purchases:{Carrot:2}};change('inventory/0/initialStock',3);assert.equal(stock[0].n,1)
+          let fresh=snap();change('inventory/0/initialStock',2);purchase(fresh);assert.equal(count('send'),0)
+          change('inventory/0/initialStock',3);purchase(snap());purchase(snap());assert.equal(count('send'),1)
+          const sent=JSON.parse(calls.find(x=>x[0]==='send')[1]);assert.equal(sent.commandSequence,5);assert.equal(sent.command.item.species,'Carrot');assert.equal(sent.command.viewMode,'list');pending=null;change('deadlineMs',1);purchase(snap());assert.equal(count('send'),1)
+          reset('Offline');purchase(fresh);assert.equal(count('send'),1);console.log('Stock, alert, and purchase tests passed')
+          TEST
+          node check.cjs
+          python3 - <<'PY'
+          import plistlib
+          with open('Payload/Moonleaf.app/Info.plist','wb') as f:
+              plistlib.dump(dict(CFBundleIdentifier='com.anyacure.moonleafafk',CFBundleExecutable='Moonleaf',CFBundleName='Moonleaf',CFBundleDisplayName='Moonleaf AFK',CFBundlePackageType='APPL',CFBundleVersion='1',CFBundleShortVersionString='1.0',CFBundleInfoDictionaryVersion='6.0',MinimumOSVersion='16.0',LSRequiresIPhoneOS=True,UIDeviceFamily=[1,2],UILaunchScreen={},UISupportedInterfaceOrientations=['UIInterfaceOrientation'+x for x in ['Portrait','LandscapeLeft','LandscapeRight','PortraitUpsideDown']]),f)
+          PY
+          xcrun --sdk iphoneos swiftc -parse-as-library -swift-version 5 -target arm64-apple-ios16.0 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" -O Main.swift -o "$app/Moonleaf"
+          python3 - <<'ICONS'
+          import json, pathlib, subprocess
+          assets=pathlib.Path('Garden.xcassets')
+          folder=assets/'AppIcon.appiconset'
+          folder.mkdir(parents=True)
+          info={'author':'xcode','version':1}
+          (assets/'Contents.json').write_text(json.dumps({'info':info}))
+          images=[]
+          for idiom,sizes in [('iphone',[(20,2),(20,3),(29,2),(29,3),(40,2),(40,3),(60,2),(60,3)]),('ipad',[(n,s) for n in (20,29,40,76) for s in (1,2)]+[(83.5,2)]),('ios-marketing',[(1024,1)])]:
+              for n,s in sizes:
+                  pixels=str(int(n*s))
+                  name=f'{idiom}-{n}@{s}x.png'
+                  subprocess.run(['sips','-z',pixels,pixels,'GardenIcon.png','--out',str(folder/name)],check=True)
+                  images.append(dict(idiom=idiom,size=f'{n}x{n}',scale=f'{s}x',filename=name))
+          (folder/'Contents.json').write_text(json.dumps({'info':info,'images':images}))
+          ICONS
+          xcrun actool Garden.xcassets --compile "$app" --platform iphoneos --minimum-deployment-target 16.0 --target-device iphone --target-device ipad --app-icon AppIcon --output-partial-info-plist icon.plist
+          python3 - <<'MERGE'
+          import plistlib,pathlib
+          app=pathlib.Path('Payload/Moonleaf.app')
+          p=app/'Info.plist'
+          meta=plistlib.loads(p.read_bytes())
+          meta.update(plistlib.loads(pathlib.Path('icon.plist').read_bytes()))
+          for device in ['CFBundleIcons','CFBundleIcons~ipad']:
+              assert meta[device]['CFBundlePrimaryIcon']['CFBundleIconName']=='AppIcon'
+          p.write_bytes(plistlib.dumps(meta))
+          assert (app/'Assets.car').stat().st_size>0
+          MERGE
+          sips -z 144 144 GardenIcon.png --out "$app/sprout.png"
+          plutil -lint "$app/Info.plist"
+          lipo "$app/Moonleaf" -verify_arch arm64
+          if codesign -d "$app/Moonleaf" 2>/dev/null; then codesign --remove-signature "$app/Moonleaf"; fi
+          zip -qr Moonleaf-AFK-unsigned.ipa Payload
+          unzip -t Moonleaf-AFK-unsigned.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Moonleaf-AFK-iOS
+          path: Moonleaf-AFK-unsigned.ipa
+          if-no-files-found: error
