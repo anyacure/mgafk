@@ -25,6 +25,234 @@ jobs:
           URL = 'https://magicgarden.gg/platform/v1/shops'
           HOME = Path.home() / '.moonleaf-alerts'
           
+          # MG API eligibleShops snapshot. These are watch options only, never live stock.
+          SHOPS = {
+              "seed": {
+                  "Seed/Carrot": "Carrot Seed",
+                  "Seed/Cabbage": "Cabbage Seed",
+                  "Seed/Strawberry": "Strawberry Seed",
+                  "Seed/Aloe": "Aloe Seed",
+                  "Seed/Beet": "Beet Seed",
+                  "Seed/Rose": "Rose Seed",
+                  "Seed/FavaBean": "Fava Bean",
+                  "Seed/Blueberry": "Blueberry Seed",
+                  "Seed/Apple": "Apple Seed",
+                  "Seed/OrangeTulip": "Tulip Seed",
+                  "Seed/Tomato": "Tomato Seed",
+                  "Seed/Daffodil": "Daffodil Seed",
+                  "Seed/Corn": "Corn Kernel",
+                  "Seed/Watermelon": "Watermelon Seed",
+                  "Seed/Echeveria": "Echeveria Cutting",
+                  "Seed/Pumpkin": "Pumpkin Seed",
+                  "Seed/Pear": "Pear Seed",
+                  "Seed/Gentian": "Gentian Seed",
+                  "Seed/Coconut": "Coconut Seed",
+                  "Seed/Banana": "Banana Seed",
+                  "Seed/Lily": "Lily Seed",
+                  "Seed/Camellia": "Camellia Seed",
+                  "Seed/Peach": "Peach Seed",
+                  "Seed/BurrosTail": "Burro's Tail Cutting",
+                  "Seed/Cactus": "Cactus Seed",
+                  "Seed/Bamboo": "Bamboo Seed",
+                  "Seed/Chrysanthemum": "Chrysanthemum Seed",
+                  "Seed/Date": "Date Seed",
+                  "Seed/Grape": "Grape Seed",
+                  "Seed/Pepper": "Pepper Seed",
+                  "Seed/Lemon": "Lemon Seed",
+                  "Seed/PassionFruit": "Passion Fruit Seed",
+                  "Seed/DragonFruit": "Dragon Fruit Seed",
+                  "Seed/Cacao": "Cacao Bean",
+                  "Seed/Lychee": "Lychee Pit",
+                  "Seed/Sunflower": "Sunflower Seed",
+                  "Seed/Starweaver": "Starweaver Pod"
+              },
+              "egg": {
+                  "Egg/CommonEgg": "Common Egg",
+                  "Egg/UncommonEgg": "Uncommon Egg",
+                  "Egg/RareEgg": "Rare Egg",
+                  "Egg/LegendaryEgg": "Legendary Egg",
+                  "Egg/HorseEgg": "Horse Egg",
+                  "Egg/MythicalEgg": "Mythical Egg",
+                  "Egg/WinterEgg": "Winter Egg"
+              },
+              "tool": {
+                  "Tool/WateringCan": "Watering Can",
+                  "Tool/PlanterPot": "Planter Pot",
+                  "Tool/CropCleanser": "Crop Cleanser",
+                  "Tool/HydroCleanser": "Hydro Cleanser",
+                  "Tool/LunarCleanser": "Lunar Cleanser",
+                  "Tool/Shovel": "Garden Shovel",
+                  "Tool/GoldPotion": "Gold Potion",
+                  "Tool/ReplenishPotion": "Hunger Potion",
+                  "Tool/XPPotion": "XP Potion",
+                  "Decor/FeedingTrough": "Feeding Trough",
+                  "Decor/DecorShed": "Decor Shed",
+                  "Decor/PetHutch": "Pet Hutch",
+                  "Decor/SeedSilo": "Seed Silo",
+                  "Decor/ToolShack": "Tool Shack"
+              },
+              "decor": {
+                  "Decor/SmallRock": "Small Garden Rock",
+                  "Decor/MediumRock": "Medium Garden Rock",
+                  "Decor/LargeRock": "Large Garden Rock",
+                  "Decor/HayBale": "Hay Bale",
+                  "Decor/StringLights": "String Lights",
+                  "Decor/PaperLantern": "Paper Lantern",
+                  "Decor/FanousLantern": "Fanous Lantern",
+                  "Decor/WoodBench": "Wood Bench",
+                  "Decor/WoodStoolShort": "Short Wood Stool",
+                  "Decor/WoodStool": "Tall Wood Stool",
+                  "Decor/WoodArch": "Wood Arch",
+                  "Decor/WoodPergola": "Wood Pergola",
+                  "Decor/WoodBridge": "Wood Bridge",
+                  "Decor/WoodLampPost": "Wood Lamp Post",
+                  "Decor/WoodOwl": "Wood Owl",
+                  "Decor/WoodBirdhouse": "Wood Birdhouse",
+                  "Decor/WoodWindmill": "Wood Windmill",
+                  "Decor/StoneBench": "Stone Bench",
+                  "Decor/StoneArch": "Stone Arch",
+                  "Decor/StoneBridge": "Stone Bridge",
+                  "Decor/StoneLampPost": "Stone Lamp Post",
+                  "Decor/StoneGnome": "Stone Gnome",
+                  "Decor/StoneGnomess": "Stone Gnomess",
+                  "Decor/StonePedestal": "Stone Pedestal",
+                  "Decor/MarbleBench": "Marble Bench",
+                  "Decor/MarbleArch": "Marble Arch",
+                  "Decor/MarbleBridge": "Marble Bridge",
+                  "Decor/MarblePedestal": "Marble Pedestal",
+                  "Decor/MarbleLampPost": "Marble Lamp Post",
+                  "Decor/MarbleBlobling": "Marble Blobling",
+                  "Decor/MarbleKnight": "Marble Knight",
+                  "Decor/MiniFairyCottage": "Mini Fairy Cottage",
+                  "Decor/StrawScarecrow": "Straw Scarecrow",
+                  "Decor/MiniFairyForge": "Mini Fairy Forge",
+                  "Decor/MiniFairyKeep": "Mini Fairy Keep",
+                  "Decor/MiniWizardTower": "Mini Wizard Tower",
+                  "Decor/MiniFairyCastle": "Mini Fairy Castle"
+              },
+              "rain": {
+                  "Seed/Clover": "Clover Seed",
+                  "Seed/Delphinium": "Delphinium Seed",
+                  "Seed/Mushroom": "Mushroom Spore",
+                  "Seed/VioletCort": "Violet Cort Spore",
+                  "Tool/WetPotion": "Wet Potion",
+                  "Tool/RainWardShard": "Rain Ward Shard",
+                  "Decor/WoodFrog": "Wood Frog",
+                  "Decor/StoneBirdbath": "Stone Birdbath",
+                  "Decor/MarbleFountain": "Marble Fountain"
+              },
+              "dawn": {
+                  "Seed/Daisy": "Daisy Seed",
+                  "Seed/Lavender": "Lavender Seed",
+                  "Seed/Saffron": "Saffron Seed",
+                  "Seed/Eggplant": "Eggplant Seed",
+                  "Seed/Ube": "Ube Seed",
+                  "Seed/Dawnbreaker": "Dawnbreaker Spore",
+                  "Seed/DawnCelestial": "Dawnbinder Pod",
+                  "Tool/DawnlitPotion": "Dawnlit Potion",
+                  "Tool/DawnboundPotion": "Dawnbound Potion",
+                  "Egg/DawnEgg": "Dawn Egg"
+              },
+              "amber": {
+                  "Seed/Persimmon": "Persimmon Seed",
+                  "Seed/Habanero": "Habanero Seed",
+                  "Seed/Marigold": "Marigold Seed",
+                  "Seed/Emberbloom": "Emberbloom Pod",
+                  "Seed/MoonCelestial": "Moonbinder Pod",
+                  "Tool/AmberlitPotion": "Amberlit Potion",
+                  "Tool/AmberboundPotion": "Amberbound Potion",
+                  "Tool/HungerShard": "Hunger Shard",
+                  "Tool/XPShard": "XP Shard",
+                  "Tool/StrengthShard": "Strength Shard",
+                  "Egg/AmberEgg": "Amber Egg",
+                  "Decor/StoneMoonGate": "Stone Moon Gate",
+                  "Decor/StoneTorch": "Stone Torch",
+                  "Decor/StoneFirepit": "Stone Firepit"
+              },
+              "snow": {
+                  "Seed/Snowdrop": "Snowdrop Seed",
+                  "Seed/PineTree": "Pinecone",
+                  "Seed/Leek": "Leek Seed",
+                  "Seed/Squash": "Squash Seed",
+                  "Seed/Poinsettia": "Poinsettia Seed",
+                  "Seed/Potato": "Potato Seed",
+                  "Seed/ScrubFir": "Scrub Fir Cone",
+                  "Seed/BlackTruffle": "Black Truffle Spore",
+                  "Seed/DouglasFir": "Douglas Fir Cone",
+                  "Seed/Holly": "Holly Seed",
+                  "Seed/Enoki": "Enoki Spore",
+                  "Tool/ChilledPotion": "Chilled Potion",
+                  "Tool/FrozenPotion": "Frozen Potion",
+                  "Tool/SnowWardShard": "Snow Ward Shard",
+                  "Egg/SnowEgg": "Snow Egg",
+                  "Egg/FrostlightEgg": "Frostlight Egg",
+                  "Decor/ColoredStringLights": "Colored String Lights",
+                  "Decor/GreenStringLights": "Green String Lights",
+                  "Decor/BlueStringLights": "Blue String Lights",
+                  "Decor/YellowStringLights": "Yellow String Lights",
+                  "Decor/PurpleStringLights": "Purple String Lights",
+                  "Decor/RedStringLights": "Pink String Lights",
+                  "Decor/WoodCaribou": "Wood Caribou",
+                  "Decor/StoneCaribou": "Stone Caribou",
+                  "Decor/MarbleCaribou": "Marble Caribou",
+                  "Decor/WinterDecor1": "Wreath",
+                  "Decor/WinterDecor2": "Winterstar Lamp",
+                  "Decor/WinterDecor3": "Snow Globe",
+                  "Decor/WinterDecor4": "Nutcracker"
+              },
+              "thunder": {
+                  "Seed/Cattail": "Cattail Seed",
+                  "Seed/Cardoon": "Cardoon Seed",
+                  "Seed/PricklyPear": "Prickly Pear Seed",
+                  "Seed/Milkcap": "Milkcap Spore",
+                  "Seed/ThunderCelestial": "Thunderspire Pod",
+                  "Tool/ThunderstruckPotion": "Thunderstruck Potion",
+                  "Tool/ThunderchargedPotion": "Thundercharged Potion",
+                  "Tool/ThunderWardShard": "Thunder Ward Shard",
+                  "Egg/ThunderEgg": "Thunder Egg",
+                  "Decor/SmallGravestone": "Small Gravestone",
+                  "Decor/MediumGravestone": "Medium Gravestone",
+                  "Decor/LargeGravestone": "Large Gravestone",
+                  "Decor/Cauldron": "Cauldron",
+                  "Decor/WindchimeMoon": "Moon Windchime",
+                  "Decor/WindchimeStar": "Star Windchime",
+                  "Decor/WindSpinner": "Wind Spinner",
+                  "Decor/WindTurner": "Wind Turner"
+              },
+              "apology": {},
+              "spooky": {
+                  "Seed/GhostPlant": "Ghost Plant Cutting",
+                  "Seed/Foxfire": "Foxfire Spore",
+                  "Seed/DeadlyNightshade": "Deadly Nightshade Seed",
+                  "Tool/CarvingKnife": "Carving Knife",
+                  "Egg/SpookyEgg": "Spooky Egg",
+                  "Decor/HauntLamp": "Haunt Lamp",
+                  "Decor/CroakwardenLamp": "Croakwarden Lamp",
+                  "Decor/HaySheave": "Hay Sheaf",
+                  "Decor/Spiderweb": "Spiderweb",
+                  "Decor/StoneGargoyle": "Stone Gargoyle"
+              }
+          }
+          
+          def seed_catalog(names):
+              for shop, entries in SHOPS.items():
+                  for suffix,label in entries.items():
+                      names.setdefault(shop+'/'+suffix, f'{label} [{shop}]')
+          
+          def discover(data, kind):
+              additions = {}
+              for item_id, raw in data.items():
+                  if not isinstance(raw,dict): continue
+                  item = raw.get('seed') if kind=='Seed' else raw
+                  if not isinstance(item,dict) or not isinstance(item.get('name'),str): continue
+                  for category in item.get('eligibleShops') or []:
+                      if not isinstance(category,str) or not re.fullmatch('[a-zA-Z0-9_-]{1,30}',category): continue
+                      shop=category.lower()
+                      k=f'{shop}/{kind}/{item_id}'
+                      if len(k)<=100 and '/' not in item_id:
+                          additions[k]=item['name'][:75]+' ['+shop+']'
+              return additions
+          
           def norm(s):
               return re.sub('[^a-z0-9]', '', s.lower())
           
@@ -191,7 +419,12 @@ jobs:
                   text = f'{status}  ·  {len(watch)} watched  ·  {stamp}'
                   if self.query: text += '\nSearch · '+discord.utils.escape_markdown(self.query)
                   if self.note: text += '\n✅ '+self.note
-                  if not shown: text += '\nTry **Catalog** or **Search** to add items.'
+                  if self.mode=='Catalog' and self.shop and fresh and self.shop not in getattr(app,'open_shops',set()):
+                      text += '\nShop closed · You can still set alerts.'
+                  if not shown:
+                      if self.shop and not any(k.startswith(self.shop+'/') for k in names):
+                          text += '\nNo published items yet. New listings will appear automatically.'
+                      else: text += '\nTry **Catalog** or **Search** to add items.'
                   title={'Stock':'In stock','Catalog':'Catalog','Watching':'Watchlist'}[self.mode]
                   self.groups={}
                   header = T(f'''## {title}  ·  {self.shop.title() or "All shops"}
@@ -199,7 +432,7 @@ jobs:
                   entries=[]
                   for k in shown:
                       label,shop=names[k].rsplit(' [',1)
-                      meta = detail(app,k) if k in live else ('Out of stock' if fresh else 'Checking stock')
+                      meta = detail(app,k) if k in live else (('Out of stock' if k.split('/')[0] in getattr(app,'open_shops',set()) else 'Shop closed') if fresh else 'Stock unknown')
                       action='Remove' if k in watch else 'Watch'
                       btn=ui.Button(label=action,style=discord.ButtonStyle.secondary if k in watch else discord.ButtonStyle.success)
                       async def toggle(interaction, item=k, verb=action):
@@ -210,7 +443,7 @@ jobs:
           -# {meta}'''),accessory=btn))
                   for action in ['Stock','Catalog','Watching','Search']:
                       self.control(discord.ui.Button(label=action,row=0,style=discord.ButtonStyle.primary if action==self.mode else discord.ButtonStyle.secondary),action)
-                  shops = ['']+sorted({k.split('/')[0] for k in names})[:24]
+                  shops = ['']+sorted(set(SHOPS) | {k.split('/')[0] for k in names})[:24]
                   options = [discord.SelectOption(label=x.title() or 'All shops',value=x or '*',default=x==self.shop) for x in shops]
                   self.control(discord.ui.Select(row=1,placeholder='Filter shops',options=options),'shop')
                   for row,action in [(2,'Watch'),(3,'Remove')]:
@@ -232,10 +465,32 @@ jobs:
                   HOME.mkdir(exist_ok=True)
                   self.path = HOME / f'{self.user.id}-{self.owner.id}.json'
                   self.state = json.loads(self.path.read_text(encoding='utf8')) if self.path.exists() else dict(watch=[],sent={},names={},paused=False)
+                  seed_catalog(self.state['names'])
+                  self.save()
                   self.stock, self.checked = {}, 0
+                  self.open_shops = set()
                   self.lock = asyncio.Lock()
                   self.add_view(OpenMenu(self))
                   self.worker = asyncio.create_task(self.poll())
+                  self.catalog_worker = asyncio.create_task(self.refresh_catalog())
+          
+              async def refresh_catalog(self):
+                  await self.wait_until_ready()
+                  async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as http:
+                      while not self.is_closed():
+                          for path,kind in [('plants','Seed'),('items','Tool'),('eggs','Egg'),('decors','Decor')]:
+                              try:
+                                  async with http.get('https://mg-api.ariedam.fr/data/'+path) as response:
+                                      response.raise_for_status()
+                                      additions=discover(await response.json(),kind)
+                                  async with self.lock:
+                                      names=self.state['names']
+                                      if any(k not in names for k in additions):
+                                          for k,v in additions.items(): names.setdefault(k,v)
+                                          self.save()
+                              except Exception as exc:
+                                  print('Using saved catalog for',path,type(exc).__name__)
+                          await asyncio.sleep(86400)
           
               def save(self):
                   temp = self.path.with_suffix('.tmp')
@@ -285,6 +540,7 @@ jobs:
                                   if not self.checked:
                                       print('Shop feed connected.',len(names),'items.',flush=True)
                                   self.checked, self.stock = time.time(), stock
+                                  self.open_shops={shop for shop,info in body['shops'].items() if info.get('open')}
                                   if restock_reset(self.state,body,stock,self.checked) or any(self.state['names'].get(k)!=v for k,v in names.items()):
                                       self.state['names'].update(names)
                                       self.save()
@@ -314,8 +570,8 @@ jobs:
                       return ('⭐ ' if k in watch else '') + str(keys.index(k)+1) + ' · ' + names[k]
                   if cmd=='test':
                       return await self.owner.send(view=alert_card(self),silent=False)
-                  if cmd in ('menu','start','dashboard','help','list','mine','find','stock'):
-                      mode = {'list':'Catalog','mine':'Watching','find':'Catalog'}.get(cmd,'Stock')
+                  if cmd in ('menu','start','dashboard','help','list','mine','find','stock','catalog'):
+                      mode = {'catalog':'Catalog','list':'Catalog','mine':'Watching','find':'Catalog'}.get(cmd,'Stock')
                       return await self.owner.send(**Panel(self,mode,arg).render())
                   if cmd=='commands': return await self.owner.send(view=OpenMenu(self,'Commands',HELP,permanent=False))
                   if cmd in ('watch','unwatch') and arg:
@@ -356,7 +612,7 @@ jobs:
                   input('Invalid bot token. Press Enter to exit.')
           END_FILE
           cat > README.txt <<'END_FILE'
-          Moonleaf Discord restock alerts by huycute • v3.0
+          Moonleaf Discord restock alerts by huycute • v3.1
           
           Updating? Stop the previous bot first and use the same bot token and Windows account to keep your watchlist.
           
@@ -364,7 +620,7 @@ jobs:
           2. Extract the archive and launch MoonleafAlerts.exe. Paste your BOT token into the hidden terminal prompt and press Enter. Never use your own Discord login token. The program does not save your bot token.
           3. Open the invite URL printed by the bot and add it to a server you manage. Allow DMs from server members. Right-click the bot in Discord and choose Message. Only the application owner can use it.
           4. DM test to verify notifications. DM menu to open the Components V2 dashboard. Tap Watch next to an item or use the multi-select menu. Choose Catalog, filter by shop or use Search, then select items from Watch. Watching shows your saved items. Refresh redraws the latest snapshot. Controls expire after 30 minutes of inactivity. DM menu again to reopen. DM commands for text shortcuts. Try watch 1, 2 to pick two item numbers. Check mine, status or stock. Remove with unwatch 1 or pause all with pause. Send resume to restart.
-          5. Leave the window open and the computer awake. Ctrl+C stops the bot. The bot checks public shops every 30 seconds while running. A closed event shop may need to open once for its catalog to appear. Already available items trigger one immediate alert. Saved selections and last alerted rotations live under .moonleaf-alerts in your user home folder. The bot does not connect to your game account or run AFK.
+          5. Leave the window open and the computer awake. Ctrl+C stops the bot. The bot checks public shops every 30 seconds while running. DM catalog and filter by shop to watch items before a weather event. The bundled catalog is supplemented daily using public MG API data. Only the live shop feed triggers alerts. Already available items trigger one immediate alert. Saved selections and last alerted rotations live under .moonleaf-alerts in your user home folder. The bot does not connect to your game account or run AFK.
           
           For a server use Python 3.12, install discord.py==2.6.4 and run python moonleaf.py with DISCORD_BOT_TOKEN supplied by your secret manager. Run only one instance.
           END_FILE
@@ -457,6 +713,28 @@ jobs:
                   assert app.owner.send.await_count==count+1
                   await app.notify()
                   assert app.owner.send.await_count==count+1
+                  original=list(names)
+                  seed_catalog(names)
+                  assert list(names)[:len(original)]==original
+                  assert len(SHOPS)==11 and len(SHOPS['amber'])==14 and len(SHOPS['dawn'])==10
+                  assert discover({'Future':{'seed':{'name':'Future Seed','eligibleShops':['Dawn']}}},'Seed')=={'dawn/Seed/Future':'Future Seed [dawn]'}
+                  app.state.update(watch=[],paused=False,sent={})
+                  app.stock={}
+                  app.open_shops={'seed'}
+                  panel=Panel(app,'Catalog')
+                  await panel.act(interaction,'shop',['amber'])
+                  assert 'Shop closed' in payload(panel.render())
+                  amber='amber/Egg/AmberEgg'
+                  dawn='dawn/Egg/DawnEgg'
+                  count=app.owner.send.await_count
+                  await panel.act(interaction,'Watch',[amber])
+                  await panel.act(interaction,'shop',['dawn'])
+                  await panel.act(interaction,'Watch',[dawn])
+                  assert app.state['watch']==[amber,dawn] and app.owner.send.await_count==count
+                  app.stock={dawn:(int(time.time())+300,1,100)}
+                  await app.notify()
+                  await app.notify()
+                  assert app.owner.send.await_count==count+1 and 'Dawn Egg' in payload(app.owner.send.await_args.kwargs)
                   await app.close()
           asyncio.run(test())
           END_FILE
@@ -469,6 +747,6 @@ jobs:
           cp moonleaf.py README.txt dist/
       - uses: actions/upload-artifact@v4
         with:
-          name: Moonleaf-Discord-v3-Windows
+          name: Moonleaf-Discord-v3.1-Windows
           path: dist/
           if-no-files-found: error
