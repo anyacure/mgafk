@@ -1,10 +1,13 @@
 ﻿name: Garden iOS
 on: [push, workflow_dispatch]
-permissions: {}
+permissions: {contents: read}
 jobs:
   build:
     runs-on: macos-15-intel
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Build unsigned device app
         run: |
           set -eu
@@ -154,9 +157,9 @@ jobs:
           }
           SWIFT
           cat > "$app/index.html" <<'HTML'
-          <!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,maximum-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; img-src https://mg-api.ariedam.fr"><style>
+          <!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,maximum-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; img-src 'self' https://mg-api.ariedam.fr"><style>
           *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}body{background:#17131e;color:#f6f2ff;font:16px -apple-system;margin:0;--violet:#a38aff;--mint:#87ebba;--muted:#b9b1c9}main{margin:auto;max-width:760px;padding:20px 18px 112px}header,.row,.head,nav,.flex{display:flex;align-items:center;gap:10px}.head,header,.row{justify-content:space-between}.grow{flex:1;min-width:0}h1,h2,h3,b,strong,button{font-family:ui-rounded,-apple-system;font-weight:750}h1,h2,h3,p{margin:0}h1{font-size:32px;letter-spacing:-.8px}h2{font-size:21px}h3{font-size:17px}small,p{color:var(--muted);line-height:1.45}p{font-size:14px}button,input,select{border:none;color:inherit;background:#302643;border-radius:18px;padding:13px;font-size:15px;touch-action:manipulation}button:active{opacity:.7}button:disabled{opacity:.42}.round{border-radius:50%;height:48px;width:48px;font-size:22px}.primary,.on{background:#9878ff;color:#140e22}.live{color:var(--mint);background:#20332e}.pill{padding:9px 12px;border-radius:40px;font-size:13px;font-weight:700}.card,.pet,.row{background:#241c32;border-radius:22px;padding:16px}.card{margin-top:14px}.sky{background:linear-gradient(125deg,#392d5d,#45356e);padding:20px;border-radius:28px;margin-top:18px}.sky h1{margin:9px 0}.cloud{color:#ab8aff;font-size:56px;line-height:1}.chips{display:flex;gap:7px;overflow:auto;padding-top:14px}.chips>*{white-space:nowrap;background:#1b1528;font-size:13px;padding:10px 13px;border-radius:25px}.chips .on{background:var(--violet)}.head{margin:22px 0 12px}.link{color:var(--violet);padding:6px;background:none}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}.pets{grid-template-columns:repeat(3,minmax(0,1fr))}.pet{text-align:center;padding:16px 6px}.pet b,.truncate{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ring{width:67px;height:67px;margin:0 auto 10px;border-radius:50%;padding:6px;background:conic-gradient(var(--color) var(--fed),#352a49 0)}.ring div{background:#241c32;border-radius:50%;height:100%;display:grid;place-items:center}.ring img{width:40px;image-rendering:pixelated}.pet small{display:block;margin-top:6px;font-weight:700}.row{margin:7px 0;padding:12px}.watch{color:#ffcf75;font-size:23px;padding:4px 8px;background:transparent}.wide{display:block;width:100%;margin-top:12px}.muted{color:var(--muted)}.mint{color:var(--mint)}.toggle{accent-color:var(--violet);width:23px;height:23px}nav{position:fixed;bottom:10px;left:50%;transform:translateX(-50%);width:min(94%,520px);padding:6px;border-radius:40px;background:#302541;box-shadow:0 5px 25px #100b1b88;gap:1px}nav button{flex:1;font-size:12px;padding:9px 2px;border-radius:32px}nav svg{width:22px;height:22px;display:block;margin:0 auto 3px}dialog{max-width:90%;width:370px;border:none;border-radius:25px;background:#2b2140;color:white;padding:20px}dialog::backdrop{background:#08050dbb}dialog p{margin:12px 0}#toast{position:fixed;bottom:96px;left:6%;width:88%;text-align:center;background:#a9f0cd;color:#12281e;padding:14px;border-radius:18px;font-weight:700;z-index:5;pointer-events:none}input{width:100%;font-size:16px}label.row{font-weight:600}.price{color:#ffd584}#search{margin-top:14px}#body{overflow-wrap:anywhere}
-          </style><main><header><button class="round primary" data-go="Settings">G</button><div class=grow><h2 id=title>Garden Watch</h2><small id=room></small></div><button data-go=Settings class=pill id=status>Offline</button></header><div id=body></div></main><nav id=nav></nav><div id=toast hidden></div><dialog id=dialog></dialog><script src="app.js"></script>
+          </style><main><header><button class="round primary" data-go="Settings" aria-label="Settings" style="padding:0;overflow:hidden;flex:none"><img src="sprout.png" width="48" height="48" alt=""></button><div class=grow><h2 id=title>Garden Watch</h2><small id=room></small></div><button data-go=Settings class=pill id=status>Offline</button></header><div id=body></div></main><nav id=nav></nav><div id=toast hidden></div><dialog id=dialog></dialog><script src="app.js"></script>
           HTML
           cat > "$app/app.js" <<'APPJS'
           const fields={Seed:'species',Tool:'toolId',Egg:'eggId',Decor:'decorId'}
@@ -233,7 +236,7 @@ jobs:
            if(page==='Pets')text=section('Your pets')+petCards()+pets.map(p=>'<div class=card><h3>'+esc(clean(p.petSpecies))+'</h3><p>'+esc(p.name)+' · '+Math.floor(p.xp||0)+' XP</p><p>'+esc((p.abilities||[]).map(a=>clean(a?.abilityId||a?.type||a?.id||a)).join(' · '))+'</p></div>').join('')
            if(page==='Shops')text=section('Shops','Alerts','★ '+marked.length)+session+'<p>Star items to track them. Buy 1 uses game coins.</p><input id=search placeholder="Find an item" value="'+esc(query)+'"><div class=chips>'+['All',...new Set(allItems().map(i=>i.shop))].map(k=>'<button class="'+(filter===k?'on':'')+'" data-filter="'+esc(k)+'">'+esc(clean(k))+'</button>').join('')+'</div><div id=results>'+shopList()+'</div>'
            if(page==='Alerts')text=section('Watchlist','Shops','Add items')+toggle('alerts','Stock notifications')+'<p>Alerts need an active room. Keep the app open and unlocked. Each new stock cycle can trigger one alert.</p>'+section('Available now')+(rows(hot)||empty('No marked items available.'))+section('Waiting')+(rows(marked.filter(i=>!available(i)))||empty('Star an item in Shops to watch it.'))
-           if(page==='Settings')text=section('Session')+session+btn('Sign in with Discord','login')+'<div class=card><h3>Room code</h3><p>Enter your room or create a random code.</p><input id=code '+(connected?'disabled':'')+' maxlength=64 autocapitalize=none autocomplete=off class=wide value="'+esc(prefs.room)+'">'+btn('Generate room code','random','wide')+btn(connected?'Disconnect':'Connect AFK',connected?'stop':'connect')+'</div>'+toggle('awake','Keep screen awake')+toggle('alerts','Stock notifications')+empty('Sign in on Magic Garden, then tap Return to AFK. Play pauses the AFK connection. Locking your iPhone may interrupt monitoring. The public pet catalog and sprites come from mg-api.ariedam.fr. Session cookies stay in WebKit and are sent only to Magic Garden.')+section('Garden Watch · 0.3')
+           if(page==='Settings')text=section('Session')+session+btn('Sign in with Discord','login')+'<div class=card><h3>Room code</h3><p>Enter your room or create a random code.</p><input id=code '+(connected?'disabled':'')+' maxlength=64 autocapitalize=none autocomplete=off class=wide value="'+esc(prefs.room)+'">'+btn('Generate room code','random','wide')+btn(connected?'Disconnect':'Connect AFK',connected?'stop':'connect')+'</div>'+toggle('awake','Keep screen awake')+toggle('alerts','Stock notifications')+empty('Sign in on Magic Garden, then tap Return to AFK. Play pauses the AFK connection. Locking your iPhone may interrupt monitoring. The public pet catalog and sprites come from mg-api.ariedam.fr. Session cookies stay in WebKit and are sent only to Magic Garden.')+section('Garden Watch · 0.3.1')
            if(lastMarkup!==text){$('body').innerHTML=text;lastMarkup=text}tick()
           }
           function go(name){page=name;document.activeElement?.blur();render();scrollTo(0,0)}
@@ -339,9 +342,38 @@ jobs:
           python3 - <<'PY'
           import plistlib
           with open('Payload/Garden.app/Info.plist','wb') as f:
-              plistlib.dump(dict(CFBundleIdentifier='com.huypham.gardenwatch',CFBundleExecutable='Garden',CFBundleName='Garden',CFBundleDisplayName='Garden Watch',CFBundlePackageType='APPL',CFBundleVersion='3',CFBundleShortVersionString='0.3',CFBundleInfoDictionaryVersion='6.0',MinimumOSVersion='16.0',LSRequiresIPhoneOS=True,UIDeviceFamily=[1,2],UILaunchScreen={},UISupportedInterfaceOrientations=['UIInterfaceOrientation'+x for x in ['Portrait','LandscapeLeft','LandscapeRight','PortraitUpsideDown']]),f)
+              plistlib.dump(dict(CFBundleIdentifier='com.huypham.gardenwatch',CFBundleExecutable='Garden',CFBundleName='Garden',CFBundleDisplayName='Garden Watch',CFBundlePackageType='APPL',CFBundleVersion='4',CFBundleShortVersionString='0.3.1',CFBundleInfoDictionaryVersion='6.0',MinimumOSVersion='16.0',LSRequiresIPhoneOS=True,UIDeviceFamily=[1,2],UILaunchScreen={},UISupportedInterfaceOrientations=['UIInterfaceOrientation'+x for x in ['Portrait','LandscapeLeft','LandscapeRight','PortraitUpsideDown']]),f)
           PY
           xcrun --sdk iphoneos swiftc -parse-as-library -swift-version 5 -target arm64-apple-ios16.0 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" -O Main.swift -o "$app/Garden"
+          python3 - <<'ICONS'
+          import json, pathlib, subprocess
+          assets=pathlib.Path('Garden.xcassets')
+          folder=assets/'AppIcon.appiconset'
+          folder.mkdir(parents=True)
+          info={'author':'xcode','version':1}
+          (assets/'Contents.json').write_text(json.dumps({'info':info}))
+          images=[]
+          for idiom,sizes in [('iphone',[(20,2),(20,3),(29,2),(29,3),(40,2),(40,3),(60,2),(60,3)]),('ipad',[(n,s) for n in (20,29,40,76) for s in (1,2)]+[(83.5,2)]),('ios-marketing',[(1024,1)])]:
+              for n,s in sizes:
+                  pixels=str(int(n*s))
+                  name=f'{idiom}-{n}@{s}x.png'
+                  subprocess.run(['sips','-z',pixels,pixels,'GardenIcon.png','--out',str(folder/name)],check=True)
+                  images.append(dict(idiom=idiom,size=f'{n}x{n}',scale=f'{s}x',filename=name))
+          (folder/'Contents.json').write_text(json.dumps({'info':info,'images':images}))
+          ICONS
+          xcrun actool Garden.xcassets --compile "$app" --platform iphoneos --minimum-deployment-target 16.0 --target-device iphone --target-device ipad --app-icon AppIcon --output-partial-info-plist icon.plist
+          python3 - <<'MERGE'
+          import plistlib,pathlib
+          app=pathlib.Path('Payload/Garden.app')
+          p=app/'Info.plist'
+          meta=plistlib.loads(p.read_bytes())
+          meta.update(plistlib.loads(pathlib.Path('icon.plist').read_bytes()))
+          for device in ['CFBundleIcons','CFBundleIcons~ipad']:
+              assert meta[device]['CFBundlePrimaryIcon']['CFBundleIconName']=='AppIcon'
+          p.write_bytes(plistlib.dumps(meta))
+          assert (app/'Assets.car').stat().st_size>0
+          MERGE
+          sips -z 144 144 GardenIcon.png --out "$app/sprout.png"
           plutil -lint "$app/Info.plist"
           lipo "$app/Garden" -verify_arch arm64
           if codesign -d "$app/Garden" 2>/dev/null; then codesign --remove-signature "$app/Garden"; fi
